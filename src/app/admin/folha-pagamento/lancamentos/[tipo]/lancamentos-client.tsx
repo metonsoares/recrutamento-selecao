@@ -85,9 +85,9 @@ function semProtocolo(texto: string): string {
  */
 function chaveItem(texto: string): string {
   return semProtocolo(texto)
-    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/(?:de|da|do|das|dos)/g, ' ')
+    .replace(/\b(?:de|da|do|das|dos)\b/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
 }
@@ -928,7 +928,9 @@ export function LancamentosClient({
                     {multiplos ? `Valor e ${(config.rotuloDescricao ?? 'descrição').toLowerCase()}` : 'Valor'}
                   </th>
                 )}
-                <th className="pl-4 pr-5 py-2 w-px sticky right-0 top-0 z-30 bg-gray-50" />
+                {/* Em avarias a coluna "Ficha" não fica presa à direita: presa,
+                    ela cobria a lixeira das linhas de item. */}
+                <th className={`pl-4 pr-5 py-2 w-px top-0 bg-gray-50 ${multiplos ? '' : 'sticky right-0 z-30'}`} />
               </tr>
             </thead>
             <tbody className="[&>tr>td]:border-t [&>tr>td]:border-gray-200">
@@ -1154,7 +1156,7 @@ export function LancamentosClient({
                       </td>
                     )}
 
-                    <td className="pl-4 pr-5 py-2 text-right align-middle sticky right-0 z-10 bg-white group-hover:bg-gray-50">
+                    <td className={`pl-4 pr-5 py-2 text-right align-middle bg-white group-hover:bg-gray-50 ${multiplos ? '' : 'sticky right-0 z-10'}`}>
                       <Link href={`/admin/candidatos/${l.candidate_id}?tab=ficha`}
                         className="inline-flex items-center gap-1 text-[12px] font-medium text-primary hover:underline whitespace-nowrap">
                         Ficha<ExternalLink className="w-3 h-3" />
