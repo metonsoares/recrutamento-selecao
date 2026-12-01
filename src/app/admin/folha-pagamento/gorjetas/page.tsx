@@ -105,6 +105,31 @@ export default async function GorjetasPage({
 
   linhas.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
 
+  /**
+   * Quem ainda não tem peso salvo entra com o peso MAIS USADO no próprio
+   * cargo, não com 1. O peso vem da função e o dono não muda a cada mês: em
+   * 01/12/2026 o Anderson (auxiliar de cozinha, recém-contratado) entrou com
+   * 1 enquanto os 7 auxiliares de cozinha estavam com 0,7 — e levou mais
+   * gorjeta que colegas com mais dias. Sem ninguém do cargo com peso salvo,
+   * continua 1. É só sugestão: nada é gravado até alguém editar o peso.
+   */
+  const contagemPorCargo = new Map<string, Map<number, number>>()
+  for (const l of linhas) {
+    const peso = pesos[l.candidate_id]
+    const cargo = (l.cargo ?? '').trim().toLowerCase()
+    if (peso === undefined || !cargo) continue
+    const porPeso = contagemPorCargo.get(cargo) ?? new Map<number, number>()
+    porPeso.set(peso, (porPeso.get(peso) ?? 0) + 1)
+    contagemPorCargo.set(cargo, porPeso)
+  }
+  for (const l of linhas) {
+    if (pesos[l.candidate_id] !== undefined) continue
+    const porPeso = contagemPorCargo.get((l.cargo ?? '').trim().toLowerCase())
+    if (!porPeso) continue
+    const [maisUsado] = [...porPeso.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]
+    pesos[l.candidate_id] = maisUsado
+  }
+
   const empresasOpcoes: EmpresaOpcao[] = Array.from(
     new Map(linhas.filter(l => l.empresa_id).map(l => [l.empresa_id as string, l.empresa ?? '—'])).entries(),
   ).map(([id, nome]) => ({ id, nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
