@@ -658,6 +658,7 @@ export default async function CandidatePage({
             jobTitle={jobTitle}
             companyName={brand?.company_name ?? null}
             initialData={admissionForm}
+            funcaoTravada={roleChanges.length > 0}
             companies={fichaCompanies}
             cargos={cargos}
             contractCompanyId={contractCompanyId}

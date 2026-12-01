@@ -24,7 +24,31 @@ export async function PUT(
 
     if (!app) return NextResponse.json({ error: 'Candidatura não encontrada.' }, { status: 404 })
 
-    const update: Record<string, unknown> = { admission_form: body, updated_at: new Date().toISOString() }
+    /**
+     * A FUNÇÃO tem dono: a "Mudança de função". Quem já teve promoção não
+     * pode ter o cargo revertido por um salvamento da ficha — foi assim que
+     * seis pessoas voltaram ao cargo de contratação (descoberto em
+     * 01/12/2026): a tela tinha sido aberta antes da troca e mandou de volta
+     * o valor velho, inclusive três minutos depois da promoção.
+     *
+     * Então a função guardada vence o que a ficha enviar. Para trocar de
+     * cargo existe o painel, que registra a data e o cargo anterior.
+     */
+    const { data: ultimaFuncao } = await supabase
+      .from('role_changes')
+      .select('new_title')
+      .eq('candidate_id', candidateId)
+      .order('change_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+
+    const funcaoVigente = String(ultimaFuncao?.new_title ?? '').trim()
+    const fichaFinal = funcaoVigente
+      ? { ...body, function_title: funcaoVigente }
+      : body
+
+    const update: Record<string, unknown> = { admission_form: fichaFinal, updated_at: new Date().toISOString() }
 
     // Empresa da ficha ativa = empresa ATUAL do colaborador → espelha em
     // contract_data (aba "Dados para contrato"), decisão do dono na feature

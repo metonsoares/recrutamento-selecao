@@ -100,6 +100,13 @@ interface Props {
   docRequestDates?: Record<string, string>
   /** Ficha arquivada (histórico de transferência de empresa): campos desabilitados, sem Salvar */
   readOnly?: boolean
+  /**
+   * Já houve mudança de função registrada. A partir daí o cargo é do painel
+   * "Mudança de função" — aqui ele só se mostra. Salvar a ficha não troca
+   * mais o cargo (a rota também protege), e deixar o campo aberto fingindo
+   * que troca é o que fazia a promoção voltar atrás.
+   */
+  funcaoTravada?: boolean
 }
 
 // ─── Docs definition ──────────────────────────────────────────────────────────
@@ -479,7 +486,7 @@ function DocRow({
 
 // ─── Componente principal ─────────────────────────────────────────────────────
 
-export function FichaAdmissaoForm({ candidate, jobTitle, companyName: _companyName, initialData, companies, cargos = [], contractCompanyId = '', docRequestDates = {}, readOnly = false }: Props) {
+export function FichaAdmissaoForm({ candidate, jobTitle, companyName: _companyName, initialData, companies, cargos = [], contractCompanyId = '', docRequestDates = {}, readOnly = false, funcaoTravada = false }: Props) {
   const [form, setForm] = useState<AdmissionFormData>(() => {
     const base = initialData ? migrateData(initialData, candidate, jobTitle) : makeEmpty(candidate, jobTitle)
     // Puxa a empresa contratante da aba "Dados para contrato" quando a ficha ainda não tem uma
@@ -814,13 +821,27 @@ export function FichaAdmissaoForm({ candidate, jobTitle, companyName: _companyNa
         <SectionTitle>Dados do Empregador</SectionTitle>
         <div className="grid grid-cols-1 gap-3">
           <Field label="Função / Cargo">
-            <div data-vazio={!form.function_title}>
-              <SelectCargo value={form.function_title} cargos={cargos} onChange={v => set('function_title', v)} />
-            </div>
-            {!readOnly && (
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                A lista vem de Configurações → Empresa → Cadastro de cargos.
-              </p>
+            {funcaoTravada ? (
+              <>
+                <div className="h-9 flex items-center px-3 border border-gray-200 rounded-md bg-gray-50 text-sm">
+                  {form.function_title || '—'}
+                </div>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Para trocar o cargo use <strong>Mudança de função</strong>, no topo desta aba — é lá que
+                  a data e o cargo anterior ficam registrados.
+                </p>
+              </>
+            ) : (
+              <>
+                <div data-vazio={!form.function_title}>
+                  <SelectCargo value={form.function_title} cargos={cargos} onChange={v => set('function_title', v)} />
+                </div>
+                {!readOnly && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    A lista vem de Configurações → Empresa → Cadastro de cargos.
+                  </p>
+                )}
+              </>
             )}
           </Field>
           <div className="grid grid-cols-2 gap-3">
