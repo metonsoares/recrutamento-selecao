@@ -85,17 +85,35 @@ function separarQuantidade(observacao: string | null, quantidade: number): { qtd
 }
 
 /**
- * Perda ou dano pedido na Central de Chamados: o valor de reposição do
- * uniforme/EPI vira desconto do colaborador no mês da solicitação.
- * `candidate_id` é nulo quando quem pediu não tem ficha no Banco de Talentos.
+ * Avaria que vem pronta do Portal e entra sozinha no mês:
+ *  - perda/dano pedido na Central de Chamados (número BDT-…): o valor de
+ *    reposição do uniforme/EPI;
+ *  - avaria APROVADA no app Avarias (número AVR-…, desde 01/12/2026): a
+ *    parte do custo que coube à pessoa.
+ * `candidate_id` é nulo quando a pessoa não tem ficha no Banco de Talentos.
  */
 export interface AvariaCentral {
   candidate_id: string | null
   colaborador: string
   numero: string
   item: string
+  /** Valor TOTAL da linha para a pessoa (já multiplicado pela quantidade). */
   valor: number
   descricao: string
+  /** Unidades: "2 taças" vira 2 × R$ 16,00 em vez de uma linha de R$ 32,00. */
+  quantidade?: number | null
+}
+
+/** Item vindo do Portal → linha da tela (quantidade × valor unitário). */
+function itemDoPortal(a: AvariaCentral): ItemAvulso {
+  const q = Number(a.quantidade)
+  const qtd = Number.isInteger(q) && q > 1 ? q : 1
+  const unit = Math.round((Number(a.valor) / qtd) * 100) / 100
+  // Só divide quando a conta fecha no centavo; senão fica 1 × total, que
+  // nunca erra o valor cobrado.
+  return Math.round(unit * qtd * 100) / 100 === Math.round(Number(a.valor) * 100) / 100
+    ? { valor: paraCampo(unit), descricao: a.descricao, qtd: String(qtd) }
+    : { valor: paraCampo(Number(a.valor)), descricao: a.descricao, qtd: '1' }
 }
 
 interface CicloAprovado {
@@ -449,7 +467,7 @@ export function LancamentosClient({
         if (!id) continue
         const lista = (novo[id] ?? []).filter(i => i.descricao.trim() || paraNumero(i.valor) > 0)
         if (lista.some(i => i.descricao.trim() === a.descricao.trim())) continue
-        novo[id] = [...lista, { valor: paraCampo(a.valor), descricao: a.descricao, qtd: '1' }]
+        novo[id] = [...lista, itemDoPortal(a)]
       }
       return novo
     })
@@ -680,22 +698,23 @@ export function LancamentosClient({
         </div>
       )}
 
-      {/* ── Perdas e danos vindos da Central de Chamados ── */}
+      {/* ── Avarias que chegam prontas do Portal (Central de Chamados + app Avarias) ── */}
       {multiplos && avariasCentral.length > 0 && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex flex-col gap-2">
           <div className="flex items-center gap-2 flex-wrap">
             <Wallet className="w-4 h-4 text-amber-700 shrink-0" />
             <p className="text-[13px] text-amber-900 flex-1">
-              <strong>{avariasLancadas.length}</strong> perda(s)/dano(s) pedidos na Central de Chamados em{' '}
-              {rotuloMes(competencia)} já estão lançados abaixo — confira e aprove o mês. Para não cobrar, cancele o
-              chamado na Central.
+              <strong>{avariasLancadas.length}</strong> avaria(s) de {rotuloMes(competencia)} vindas do Portal já
+              estão lançadas abaixo — as aprovadas no <strong>app Avarias</strong> (AVR-…) e as perdas/danos da
+              <strong> Central de Chamados</strong> (BDT-…). Confira e aprove o mês. Para não cobrar, cancele a
+              ocorrência no app de origem.
             </p>
           </div>
           {avariasLancadas.length > 0 && (
             <ul className="text-[12px] text-amber-900/90 flex flex-col gap-0.5">
               {avariasLancadas.slice(0, 8).map(a => (
                 <li key={`${a.numero}-${a.descricao}`}>
-                  {formatName(a.colaborador)} — {a.descricao} · {brl(a.valor)}
+                  {formatName(a.colaborador)} — {Number(a.quantidade) > 1 ? `${a.quantidade}x ` : ''}{a.descricao} · {brl(a.valor)}
                 </li>
               ))}
               {avariasLancadas.length > 8 && <li>e mais {avariasLancadas.length - 8}…</li>}

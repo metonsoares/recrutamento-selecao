@@ -6,6 +6,7 @@ import { LANCAMENTOS, tipoValido } from '@/lib/folha-lancamentos'
 import { fichaDaCompetencia } from '@/lib/ficha-competencia'
 import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { portalBridge } from '@/lib/portal-bridge'
+import { sincronizarItensDoAppAvarias } from '@/lib/sincronizar-itens-avaria'
 import { LancamentosClient, LinhaLancamento, EmpresaOpcao, RegistroLancamento, AvariaCentral } from './lancamentos-client'
 
 export const dynamic = 'force-dynamic'
@@ -141,7 +142,12 @@ export default async function LancamentosPage({
   // Lista de preços de avaria: a tela sugere o item e já traz o valor.
   let catalogo: { nome: string; valor: number }[] = []
   if (tipo === 'avarias') {
-    const resp = await portalBridge<{ avarias?: AvariaCentral[] }>('avarias', { competencia })
+    // Itens novos do app Avarias entram no cadastro ANTES de ler a lista,
+    // para o preenchimento automático já conhecê-los.
+    const [resp] = await Promise.all([
+      portalBridge<{ avarias?: AvariaCentral[] }>('avarias', { competencia }),
+      sincronizarItensDoAppAvarias(),
+    ])
     avariasCentral = Array.isArray(resp?.avarias) ? resp.avarias : []
     const { data: itensCad } = await supabase
       .from('avaria_itens').select('nome, valor').eq('ativo', true).order('nome')
