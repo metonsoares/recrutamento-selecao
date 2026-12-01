@@ -46,6 +46,8 @@ export interface RegistroLancamento {
   valor: number
   desconto: number
   observacao: string | null
+  /** Ocorrências de origem cobertas pela linha (AVR-… / BDT-…). */
+  referencias?: string[]
 }
 
 /**
@@ -53,7 +55,42 @@ export interface RegistroLancamento {
  * UNITÁRIO. O desconto do item é quantidade × valor — dois copos quebrados
  * são uma linha com quantidade 2, não a mesma linha digitada duas vezes.
  */
-interface ItemAvulso { valor: string; descricao: string; qtd: string }
+interface ItemAvulso {
+  valor: string
+  descricao: string
+  qtd: string
+  /**
+   * Ocorrências que a linha cobre (AVR-… do app Avarias, BDT-… da Central).
+   * Ficam FORA do texto de propósito: o RH edita a descrição à vontade, e é
+   * por aqui que a tela sabe que aquela ocorrência já está lançada. Antes o
+   * número morava no texto — editar tirava o número e a avaria voltava em
+   * dobro (novembro/2026, 01/12).
+   */
+  refs?: string[]
+}
+
+/** AVR-2026-000020 / BDT-2026-000113 encontrados num texto (legado). */
+function numerosNoTexto(texto: string | null | undefined): string[] {
+  return Array.from(new Set((texto ?? '').match(/(?:AVR|BDT)-\d{4}-\d+/g) ?? []))
+}
+
+/** "Taça agua — AVR-…" → "Taça agua": o número vai para `refs`, não para a tela. */
+function semProtocolo(texto: string): string {
+  return texto.replace(/\s*—\s*(?:AVR|BDT)-\d{4}-\d+\s*$/i, '').trim()
+}
+
+/**
+ * Chave de "mesmo item": sem acento, sem caixa, sem "de/da/do" e sem o
+ * número da ocorrência — "Taça de água" e "Taça agua" são a mesma taça.
+ */
+function chaveItem(texto: string): string {
+  return semProtocolo(texto)
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/(?:de|da|do|das|dos)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
 
 /** Quantidade do item: inteiro ≥ 1; campo vazio vale 1. */
 function quantidadeDoItem(it: ItemAvulso): number {
@@ -102,6 +139,8 @@ export interface AvariaCentral {
   descricao: string
   /** Unidades: "2 taças" vira 2 × R$ 16,00 em vez de uma linha de R$ 32,00. */
   quantidade?: number | null
+  /** Quando ficou cobrável (aprovação no app / abertura do chamado). */
+  criado_em?: string | null
 }
 
 /** Item vindo do Portal → linha da tela (quantidade × valor unitário). */
@@ -111,9 +150,47 @@ function itemDoPortal(a: AvariaCentral): ItemAvulso {
   const unit = Math.round((Number(a.valor) / qtd) * 100) / 100
   // Só divide quando a conta fecha no centavo; senão fica 1 × total, que
   // nunca erra o valor cobrado.
+  const descricao = a.item?.trim() || semProtocolo(a.descricao)
+  const refs = a.numero ? [a.numero] : []
   return Math.round(unit * qtd * 100) / 100 === Math.round(Number(a.valor) * 100) / 100
-    ? { valor: paraCampo(unit), descricao: a.descricao, qtd: String(qtd) }
-    : { valor: paraCampo(Number(a.valor)), descricao: a.descricao, qtd: '1' }
+    ? { valor: paraCampo(unit), descricao, qtd: String(qtd), refs }
+    : { valor: paraCampo(Number(a.valor)), descricao, qtd: '1', refs }
+}
+
+/**
+ * Mesmo item, mesmo valor unitário → UMA linha com a quantidade somada
+ * (pedido do dono em 01/12/2026: "5 × Taça de água", não cinco linhas).
+ *
+ * Linha cujas ocorrências já estão todas na linha agrupada é a MESMA avaria
+ * repetida — entra uma vez só, não soma. É isso que desfaz o dobro que a
+ * versão anterior deixou gravado.
+ *
+ * `nomeOficial` troca a grafia pela do cadastro de itens quando bate.
+ */
+function agruparItens(lista: ItemAvulso[], nomeOficial: (chave: string) => string | null): ItemAvulso[] {
+  const grupos = new Map<string, ItemAvulso>()
+  const soltos: ItemAvulso[] = []
+  for (const it of lista) {
+    const valor = paraNumero(it.valor)
+    const desc = it.descricao.trim()
+    if (!desc || valor <= 0) { soltos.push(it); continue }
+    const refs = Array.from(new Set([...(it.refs ?? []), ...numerosNoTexto(desc)]))
+    const chave = `${chaveItem(desc)}|${Math.round(valor * 100)}`
+    const atual = grupos.get(chave)
+    if (!atual) {
+      grupos.set(chave, {
+        ...it,
+        descricao: nomeOficial(chaveItem(desc)) ?? semProtocolo(desc),
+        refs,
+      })
+      continue
+    }
+    const jaTem = new Set(atual.refs ?? [])
+    if (refs.length > 0 && refs.every(r => jaTem.has(r))) continue // repetida
+    atual.qtd = String(quantidadeDoItem(atual) + quantidadeDoItem(it))
+    atual.refs = Array.from(new Set([...(atual.refs ?? []), ...refs]))
+  }
+  return [...grupos.values(), ...soltos]
 }
 
 interface CicloAprovado {
@@ -125,6 +202,8 @@ interface CicloAprovado {
   total_qtd5: number
   total_desconto: number
   aprovado_por: string | null
+  /** ISO; num mês aprovado só entra do Portal o que ficou cobrável depois. */
+  aprovado_em?: string | null
 }
 
 function brl(n: number): string {
@@ -216,6 +295,15 @@ export function LancamentosClient({
    * Preço do item no cadastro, ignorando maiúscula e espaço — é o que permite
    * digitar "taça bordeaux" e receber o valor sem escolher no mouse.
    */
+  /** Quando o mês foi aprovado (null = ainda não). */
+  const cicloAprovadoEm = cicloAprovado?.aprovado_em ?? null
+
+  /** Nome do cadastro de itens com a mesma chave ("taca agua" → "Taça de água"). */
+  function nomeOficialDoItem(chave: string): string | null {
+    const achado = catalogo.find(c => chaveItem(c.nome) === chave)
+    return achado ? achado.nome : null
+  }
+
   function precoDoCadastro(nome: string): number | null {
     const chave = nome.trim().toLowerCase()
     if (!chave) return null
@@ -406,6 +494,7 @@ export function LancamentosClient({
         valor: paraCampo(Math.round((h.valor / qtd) * 100) / 100),
         descricao,
         qtd: String(qtd),
+        refs: Array.from(new Set([...(h.referencias ?? []), ...numerosNoTexto(h.observacao)])),
       })
       m.set(h.candidate_id, arr)
     }
@@ -458,16 +547,29 @@ export function LancamentosClient({
       for (const [id, lista] of itensAprovadosNoMes) {
         if (novo[id] === undefined) novo[id] = lista
       }
-      // Perda ou dano pedido na Central entra sozinho no mês da solicitação:
-      // o RH confere e aprova. Repetido é reconhecido pela descrição, que
-      // carrega o número do chamado. Para NÃO cobrar, o caminho é cancelar o
-      // chamado na Central — aí ele deixa de vir.
+      // Avarias que chegam prontas do Portal (Central + app Avarias). Duas
+      // travas contra cobrar em dobro:
+      //  1) ocorrência já coberta por uma linha (refs, ou o número no texto
+      //     das linhas antigas) não entra de novo — mesmo com a descrição
+      //     editada;
+      //  2) mês JÁ APROVADO só recebe o que ficou cobrável DEPOIS da
+      //     aprovação: o que existia foi revisado pelo RH, e o que ele tirou
+      //     não volta sozinho. Para não cobrar algo novo, cancele na origem.
+      const aprovadoEm = cicloAprovadoEm ? Date.parse(cicloAprovadoEm) : null
+      const tocados = new Set<string>()
       for (const a of avariasCentral) {
         const id = a.candidate_id
         if (!id) continue
+        if (aprovadoEm && a.criado_em && Date.parse(a.criado_em) <= aprovadoEm) continue
         const lista = (novo[id] ?? []).filter(i => i.descricao.trim() || paraNumero(i.valor) > 0)
-        if (lista.some(i => i.descricao.trim() === a.descricao.trim())) continue
+        const cobertas = new Set(lista.flatMap(i => [...(i.refs ?? []), ...numerosNoTexto(i.descricao)]))
+        if (a.numero && cobertas.has(a.numero)) continue
         novo[id] = [...lista, itemDoPortal(a)]
+        tocados.add(id)
+      }
+      // Mesmo item → uma linha só, com a quantidade ao lado.
+      for (const id of new Set([...tocados, ...itensAprovadosNoMes.keys()])) {
+        if (novo[id]) novo[id] = agruparItens(novo[id], nomeOficialDoItem)
       }
       return novo
     })
@@ -554,6 +656,7 @@ export function LancamentosClient({
               valor: totalDoItem(it),
               quantidade: quantidadeDoItem(it),
               observacao: descricaoComQuantidade(it),
+              referencias: it.refs ?? [],
             })))
         : noEscopo.map(l => ({
             candidate_id: l.candidate_id, nome: l.nome, cargo: l.cargo,
@@ -1000,7 +1103,7 @@ export function LancamentosClient({
                                 placeholder={config.rotuloDescricao ?? 'Descrição'}
                                 list={catalogo.length > 0 ? 'cadastro-itens-avaria' : undefined}
                                 autoComplete="off"
-                                className="h-8 flex-1 min-w-[160px] border border-gray-300 rounded-md px-2 text-[13px] bg-white" />
+                                className="h-8 flex-1 min-w-[120px] max-w-[280px] border border-gray-300 rounded-md px-2 text-[13px] bg-white" />
                               {/* Quantidade ao lado do item: dois copos iguais
                                   são uma linha com 2, não a mesma linha duas
                                   vezes. O valor ao lado é o de UMA unidade. */}
@@ -1020,18 +1123,25 @@ export function LancamentosClient({
                                   = {brl(totalDoItem(it))}
                                 </span>
                               )}
-                              {itensDe(l).length > 1 && (
-                                <button onClick={() => removerItem(l.candidate_id, i)} title="Remover este item"
-                                  className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded shrink-0">
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              {i === itensDe(l).length - 1 && (
-                                <button onClick={() => adicionarItem(l.candidate_id)} title="Adicionar outro item"
-                                  className="p-1 text-primary hover:bg-primary/10 rounded shrink-0">
-                                  <Plus className="w-3.5 h-3.5" />
-                                </button>
-                              )}
+                              {/* Espaço FIXO para lixeira e "+": com a descrição
+                                  empurrando a linha, a lixeira ia parar embaixo
+                                  da coluna "Ficha" (que fica presa à direita) e
+                                  sumia — só a última linha mostrava. Agora toda
+                                  linha com conteúdo tem a sua lixeira. */}
+                              <div className="w-[52px] shrink-0 flex items-center gap-0.5">
+                                {(itensDe(l).length > 1 || it.descricao.trim() || paraNumero(it.valor) > 0) && (
+                                  <button onClick={() => removerItem(l.candidate_id, i)} title="Remover este item"
+                                    className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded">
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {i === itensDe(l).length - 1 && (
+                                  <button onClick={() => adicionarItem(l.candidate_id)} title="Adicionar outro item"
+                                    className="p-1 text-primary hover:bg-primary/10 rounded">
+                                    <Plus className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           ))}
                           {totalItensDe(l) > 0 && (

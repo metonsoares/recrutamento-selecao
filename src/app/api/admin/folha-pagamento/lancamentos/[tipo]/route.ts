@@ -24,6 +24,8 @@ interface ItemEntrada {
   valor?: unknown
   desconto?: unknown
   observacao?: string | null
+  /** Ocorrências de origem (AVR-… / BDT-…) que a linha cobre. */
+  referencias?: unknown
 }
 
 function num(v: unknown): number {
@@ -119,6 +121,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tip
         valor: num(i.valor),
         desconto: num(i.desconto),
         observacao: String(i.observacao ?? '').trim() || null,
+        referencias: Array.isArray(i.referencias)
+          ? Array.from(new Set(i.referencias.map(r => String(r).trim()).filter(r => /^(AVR|BDT)-\d{4}-\d+$/.test(r)))).slice(0, 50)
+          : [],
       }))
       .filter(l => l.candidate_id
         && (l.valor > 0 || l.quantidade > 0 || l.quantidade2 > 0 || l.quantidade3 > 0 || l.quantidade4 > 0 || l.quantidade5 > 0))

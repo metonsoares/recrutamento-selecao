@@ -42,14 +42,14 @@ export default async function LancamentosPage({
       .in('status', ['contratado', 'em_contrato', 'aprovado'])
       .eq('is_latest', true),
     supabase.from('companies').select('id, apelido, razao_social, cnpj'),
-    supabase.from('folha_ciclos').select('id, competencia, aprovado_por, total_valor, total_qtd, total_qtd2, total_qtd3, total_qtd4, total_qtd5, total_desconto').eq('tipo', tipo),
+    supabase.from('folha_ciclos').select('id, competencia, aprovado_por, aprovado_em, total_valor, total_qtd, total_qtd2, total_qtd3, total_qtd4, total_qtd5, total_desconto').eq('tipo', tipo),
   ])
 
   const cicloIds = (ciclos ?? []).map(c => c.id as string)
   const { data: itens } = cicloIds.length
     ? await supabase.from('folha_itens')
-        .select('ciclo_id, candidate_id, quantidade, quantidade2, quantidade3, quantidade4, quantidade5, valor, desconto, observacao').in('ciclo_id', cicloIds)
-    : { data: [] as { ciclo_id: string; candidate_id: string; quantidade: number; quantidade2: number; quantidade3: number; quantidade4: number; quantidade5: number; valor: number; desconto: number; observacao: string | null }[] }
+        .select('ciclo_id, candidate_id, quantidade, quantidade2, quantidade3, quantidade4, quantidade5, valor, desconto, observacao, referencias').in('ciclo_id', cicloIds)
+    : { data: [] as { ciclo_id: string; candidate_id: string; quantidade: number; quantidade2: number; quantidade3: number; quantidade4: number; quantidade5: number; valor: number; desconto: number; observacao: string | null; referencias: string[] | null }[] }
 
   const competenciaPorCiclo = new Map((ciclos ?? []).map(c => [c.id as string, c.competencia as string]))
   const historico: RegistroLancamento[] = (itens ?? [])
@@ -67,6 +67,7 @@ export default async function LancamentosPage({
         valor: Number(i.valor) || 0,
         desconto: Number(i.desconto) || 0,
         observacao: (i.observacao as string | null) ?? null,
+        referencias: Array.isArray(i.referencias) ? (i.referencias as string[]) : [],
       }
     })
     .filter(Boolean) as RegistroLancamento[]
@@ -189,6 +190,7 @@ export default async function LancamentosPage({
         total_qtd5: Number(cicloDoMes.total_qtd5),
         total_desconto: Number(cicloDoMes.total_desconto),
         aprovado_por: (cicloDoMes.aprovado_por as string) ?? null,
+        aprovado_em: (cicloDoMes.aprovado_em as string) ?? null,
       } : null}
     />
   )
