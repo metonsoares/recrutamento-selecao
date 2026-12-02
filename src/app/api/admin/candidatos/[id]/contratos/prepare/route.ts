@@ -4,6 +4,7 @@ import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { parseAddressAnswer, formatAddress } from '@/lib/parse-address'
 import { groupVariables, guessSource } from '@/lib/template-vars'
 import { salarioVigente } from '@/lib/salario-vigente'
+import { baixarTemplate } from '@/lib/docx-generate'
 import { hojeIso } from '@/lib/aviso-previo'
 
 export const runtime = 'nodejs'
@@ -31,9 +32,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     // baixa o .docx e extrai variáveis {variavel} (aceita espaços/acentos)
-    const res = await fetch(tpl.file_url as string)
-    if (!res.ok) return NextResponse.json({ error: 'Não foi possível ler o arquivo do template.' }, { status: 502 })
-    const buf = Buffer.from(await res.arrayBuffer())
+    const buf = await baixarTemplate(tpl.file_url as string)
+    if (!buf) return NextResponse.json({ error: 'Não foi possível ler o arquivo do template.' }, { status: 502 })
     const { value: text } = await mammoth.extractRawText({ buffer: buf })
     const tags = Array.from(new Set(
       [...text.matchAll(/\{([^{}\n]{1,80}?)\}/g)].map(m => m[1].trim()).filter(Boolean)

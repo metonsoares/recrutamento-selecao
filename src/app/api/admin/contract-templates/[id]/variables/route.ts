@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import mammoth from 'mammoth'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { groupVariables } from '@/lib/template-vars'
+import { baixarTemplate } from '@/lib/docx-generate'
 import { requireMasterApi } from '@/lib/auth-guard'
 
 export const runtime = 'nodejs'
@@ -24,9 +25,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ groups: [], mappings: tpl.field_mappings || {}, pdf: true })
     }
 
-    const res = await fetch(tpl.file_url as string)
-    if (!res.ok) return NextResponse.json({ error: 'Não foi possível ler o arquivo do template.' }, { status: 502 })
-    const buf = Buffer.from(await res.arrayBuffer())
+    const buf = await baixarTemplate(tpl.file_url as string)
+    if (!buf) return NextResponse.json({ error: 'Não foi possível ler o arquivo do template.' }, { status: 502 })
     const { value: text } = await mammoth.extractRawText({ buffer: buf })
     const groups = groupVariables(extractTags(text))
 
