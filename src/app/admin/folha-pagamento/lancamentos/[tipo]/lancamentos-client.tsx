@@ -141,6 +141,8 @@ export interface AvariaCentral {
   quantidade?: number | null
   /** Quando ficou cobrável (aprovação no app / abertura do chamado). */
   criado_em?: string | null
+  /** Última alteração na origem (só o app Avarias informa). */
+  atualizado_em?: string | null
 }
 
 /** Item vindo do Portal → linha da tela (quantidade × valor unitário). */
@@ -557,6 +559,31 @@ export function LancamentosClient({
       //     não volta sozinho. Para não cobrar algo novo, cancele na origem.
       const aprovadoEm = cicloAprovadoEm ? Date.parse(cicloAprovadoEm) : null
       const tocados = new Set<string>()
+
+      // Ocorrência ALTERADA no app Avarias depois da aprovação do mês (nome
+      // do item, valor): a linha que a cobre passa a mostrar a versão nova.
+      // Pedido do dono em 02/12/2026 — ele renomeou "perda" para "Queima de
+      // misto quente" no app e a folha continuava com "perda". Só vale para
+      // linha de UMA ocorrência; o que o RH editou depois, na própria folha,
+      // não é tocado se a origem não mudou de novo.
+      if (aprovadoEm) {
+        const porNumero = new Map(avariasCentral.filter(a => a.numero).map(a => [a.numero, a]))
+        for (const id of Object.keys(novo)) {
+          novo[id] = novo[id].map(it => {
+            const refs = it.refs ?? []
+            if (refs.length !== 1) return it
+            const a = porNumero.get(refs[0])
+            if (!a?.atualizado_em || Date.parse(a.atualizado_em) <= aprovadoEm) return it
+            const doApp = itemDoPortal(a)
+            const mudou = doApp.descricao !== it.descricao.trim()
+              || Math.round(totalDoItem(doApp) * 100) !== Math.round(totalDoItem(it) * 100)
+            if (!mudou) return it
+            tocados.add(id)
+            return doApp
+          })
+        }
+      }
+
       for (const a of avariasCentral) {
         const id = a.candidate_id
         if (!id) continue
