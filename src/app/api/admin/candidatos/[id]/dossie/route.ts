@@ -3,6 +3,8 @@ import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { requirePermissionApi } from '@/lib/auth-guard'
 import { caminhoNoBucket } from '@/lib/arquivo-url'
 import { rotuloDoDocumento } from '@/lib/documentos-defs'
+import { salarioVigente } from '@/lib/salario-vigente'
+import { hojeIso } from '@/lib/aviso-previo'
 
 export const dynamic = 'force-dynamic'
 
@@ -228,7 +230,12 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       cidade: (candidate.city as string | null) ?? null,
       idade,
       admissao: (adm?.admission_date as string | null) ?? null,
-      salario: (adm?.salary as string | null) ?? null,
+      // Salário em vigor (hoje, ou no dia do desligamento), não o da admissão.
+      salario: salarioVigente(
+        (adm?.salary as string | null) ?? null,
+        (salaryRaises ?? []).map(r => ({ raise_date: String(r.raise_date), new_value: Number(r.new_value) })),
+        String(app?.terminated_at ?? '').slice(0, 10) || hojeIso(),
+      ),
       desligamento: (app?.terminated_at as string | null) ?? null,
       solicitante: ((app?.termination_data as { requester?: string } | null)?.requester ?? null),
       advertencias: (warnings ?? []).length,

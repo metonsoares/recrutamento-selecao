@@ -3,6 +3,8 @@ import mammoth from 'mammoth'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { parseAddressAnswer, formatAddress } from '@/lib/parse-address'
 import { groupVariables, guessSource } from '@/lib/template-vars'
+import { salarioVigente } from '@/lib/salario-vigente'
+import { hojeIso } from '@/lib/aviso-previo'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -49,7 +51,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const adm = app?.admission_form || {}
     const ctr = app?.contract_data || {}
     const jobTitle = (app?.jobs?.title || (adm.function_title as string) || (ctr.function_title as string) || '') as string
-    const salary = (adm.salary || ctr.salary || ctr.value || '') as string
+    // A ficha guarda o salário da ADMISSÃO; aumento vive em salary_raises.
+    // Contrato/aditivo gerado hoje leva o salário em vigor hoje.
+    const { data: aumentos } = await supabase
+      .from('salary_raises').select('raise_date, new_value').eq('candidate_id', id)
+    const salarioFicha = String(adm.salary || ctr.salary || ctr.value || '').trim() || null
+    const salary = salarioVigente(
+      salarioFicha,
+      (aumentos ?? []).map(a => ({ raise_date: String(a.raise_date), new_value: Number(a.new_value) })),
+      hojeIso(),
+    ) ?? ''
 
     // Endereço cadastrado pelo candidato (form_answers, field_type address/cep)
     let endereco = ''
