@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { formatName, contemBusca } from '@/lib/helpers'
-import { gerarXlsx, baixarArquivo } from '@/lib/xlsx'
+import { gerarXlsxAbas, baixarArquivo } from '@/lib/xlsx'
 import { FotoColaborador } from '@/components/admin/foto-colaborador'
 import { dataBr } from '@/lib/aviso-previo'
 import {
@@ -266,14 +266,21 @@ function ExportarRelatorioModal({
       if (formato === 'pdf') {
         baixarArquivo(await gerarRelatorioContratadosPdf(lista, campos), `contratados${nomeEmpresa}.pdf`)
       } else {
+        // Uma aba por empresa (pedido do dono, 04/12/2026), com o mesmo
+        // cabeçalho do PDF: razão social, CNPJ e unidade, depois a tabela.
         const rotulos = campos.map(k => CAMPOS_RELATORIO.find(c => c.key === k)?.rotulo ?? k)
-        const linhas = lista.flatMap(e => e.funcionarios.map(f => [
-          e.nome, e.apelido ?? '', e.cnpj ? formatarCnpj(e.cnpj) : '', f.nome, ...campos.map(k => f[k] ?? ''),
-        ]))
-        baixarArquivo(
-          await gerarXlsx([['Empresa', 'Unidade', 'CNPJ', 'Nome', ...rotulos], ...linhas], 'Contratados'),
-          `contratados${nomeEmpresa}.xlsx`,
-        )
+        const abas = lista.map(e => ({
+          nome: e.apelido || e.nome,
+          negrito: [0, 3],
+          linhas: [
+            [e.nome],
+            [e.cnpj ? `CNPJ: ${formatarCnpj(e.cnpj)}` : 'CNPJ não cadastrado', e.apelido && e.apelido !== e.nome ? e.apelido : ''],
+            [],
+            ['Nome', ...rotulos],
+            ...e.funcionarios.map(f => [f.nome, ...campos.map(k => f[k] ?? '')]),
+          ],
+        }))
+        baixarArquivo(await gerarXlsxAbas(abas), `contratados${nomeEmpresa}.xlsx`)
       }
       onClose()
     } catch (e) {

@@ -35,28 +35,62 @@ function celulaXml(ref: string, valor: Celula, negrito: boolean): string {
  * A primeira linha é tratada como cabeçalho (negrito).
  */
 export async function gerarXlsx(linhas: Celula[][], nomeAba = 'Planilha1'): Promise<Blob> {
+  return gerarXlsxAbas([{ nome: nomeAba, linhas, negrito: [0] }])
+}
+
+export interface AbaXlsx {
+  nome: string
+  linhas: Celula[][]
+  /** Índices (base 0) das linhas em negrito — cabeçalho, título. */
+  negrito?: number[]
+}
+
+/**
+ * Nome de aba que o Excel aceita: até 31 caracteres, sem : \ / ? * [ ],
+ * e sem repetir (duas abas iguais corrompem o arquivo).
+ */
+function nomesDeAba(nomes: string[]): string[] {
+  const usados = new Set<string>()
+  return nomes.map((bruto, i) => {
+    const base = (bruto.replace(/[:\\/?*[\]]/g, ' ').replace(/\s+/g, ' ').trim() || `Planilha${i + 1}`).slice(0, 31)
+    let nome = base
+    for (let n = 2; usados.has(nome.toLowerCase()); n++) {
+      const sufixo = ` (${n})`
+      nome = base.slice(0, 31 - sufixo.length) + sufixo
+    }
+    usados.add(nome.toLowerCase())
+    return nome
+  })
+}
+
+/** Planilha com várias abas (ex.: uma por empresa). */
+export async function gerarXlsxAbas(abas: AbaXlsx[]): Promise<Blob> {
   const { default: PizZip } = await import('pizzip')
-  const linhasXml = linhas.map((linha, i) => {
-    const celulas = linha
-      .map((valor, j) => celulaXml(`${coluna(j)}${i + 1}`, valor, i === 0))
-      .join('')
-    return `<row r="${i + 1}">${celulas}</row>`
-  }).join('')
+  const nomes = nomesDeAba(abas.map(a => a.nome))
 
-  const larguras = (linhas[0] ?? []).map((_, j) => `<col min="${j + 1}" max="${j + 1}" width="28" customWidth="1"/>`).join('')
-
-  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  const sheets = abas.map(aba => {
+    const negrito = new Set(aba.negrito ?? [0])
+    const linhasXml = aba.linhas.map((linha, i) => {
+      const celulas = linha
+        .map((valor, j) => celulaXml(`${coluna(j)}${i + 1}`, valor, negrito.has(i)))
+        .join('')
+      return `<row r="${i + 1}">${celulas}</row>`
+    }).join('')
+    const colunas = Math.max(1, ...aba.linhas.map(l => l.length))
+    const larguras = Array.from({ length: colunas }, (_, j) => `<col min="${j + 1}" max="${j + 1}" width="28" customWidth="1"/>`).join('')
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <cols>${larguras}</cols><sheetData>${linhasXml}</sheetData></worksheet>`
+  })
 
   const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-<sheets><sheet name="${escapar(nomeAba).slice(0, 31)}" sheetId="1" r:id="rId1"/></sheets></workbook>`
+<sheets>${nomes.map((n, i) => `<sheet name="${escapar(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`
 
   const workbookRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('\n')}
+<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`
 
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -73,7 +107,7 @@ export async function gerarXlsx(linhas: Celula[][], nomeAba = 'Planilha1'): Prom
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="xml" ContentType="application/xml"/>
 <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('\n')}
 <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
 </Types>`
 
@@ -89,7 +123,8 @@ export async function gerarXlsx(linhas: Celula[][], nomeAba = 'Planilha1'): Prom
   xl.file('workbook.xml', workbook)
   xl.file('styles.xml', styles)
   xl.folder('_rels')!.file('workbook.xml.rels', workbookRels)
-  xl.folder('worksheets')!.file('sheet1.xml', sheet)
+  const pasta = xl.folder('worksheets')!
+  sheets.forEach((s, i) => pasta.file(`sheet${i + 1}.xml`, s))
 
   return zip.generate({
     type: 'blob',
