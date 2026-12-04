@@ -109,6 +109,14 @@ export async function gerarRelatorioContratadosPdf(
       body: emp.funcionarios.length
         ? emp.funcionarios.map(f => [f.nome, ...campos.map(k => f[k] ?? '')])
         : [['Nenhum funcionário contratado nesta empresa.', ...campos.map(() => '')]],
+      // Total no fim da tabela (pedido do dono, 04/12/2026) — só na última
+      // página da empresa, para não parecer subtotal na continuação.
+      foot: [[{
+        content: `Total de funcionários: ${emp.funcionarios.length}`,
+        colSpan: cabecalho.length,
+      }]],
+      showFoot: 'lastPage',
+      footStyles: { fillColor: [232, 240, 236], textColor: [20, 48, 37], fontStyle: 'bold', halign: 'right' },
       startY: 80,
       margin: { left: 40, right: 40, top: 80 },
       styles: { fontSize: compacto ? 7.5 : 9, cellPadding: compacto ? 3.5 : 5, overflow: 'linebreak', valign: 'middle' },
