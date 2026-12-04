@@ -1,7 +1,7 @@
 'use client'
 import { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
-import { Search, CalendarX, X, Loader2, CheckCircle2, AlertCircle, Download, Clock } from 'lucide-react'
+import { Search, CalendarX, X, Loader2, CheckCircle2, AlertCircle, Download, Clock, FileText, FileSpreadsheet } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
@@ -9,6 +9,10 @@ import { formatName, contemBusca } from '@/lib/helpers'
 import { gerarXlsx, baixarArquivo } from '@/lib/xlsx'
 import { FotoColaborador } from '@/components/admin/foto-colaborador'
 import { dataBr } from '@/lib/aviso-previo'
+import {
+  CAMPOS_RELATORIO, formatarCnpj, gerarRelatorioContratadosPdf,
+  type CampoRelatorio, type EmpresaRelatorio,
+} from '@/lib/relatorio-contratados'
 
 interface ContratadoRow {
   id: string
@@ -31,9 +35,13 @@ interface ContratadoRow {
 interface Props {
   rows: ContratadoRow[]
   companyOptions: string[]
+  /** Empresas com contratados, com id — para escolher no relatório. */
+  empresasRelatorio: { id: string; nome: string }[]
+  /** Campos que este perfil pode pôr no relatório (CPF, salário, banco… dependem da permissão). */
+  camposPermitidos: CampoRelatorio[]
 }
 
-export function ContratadosTable({ rows, companyOptions }: Props) {
+export function ContratadosTable({ rows, companyOptions, empresasRelatorio, camposPermitidos }: Props) {
   const router = useRouter()
   const [search, setSearch] = useState('')
   const [companyFilter, setCompanyFilter] = useState('all')
@@ -53,22 +61,9 @@ export function ContratadosTable({ rows, companyOptions }: Props) {
       .sort((a, b) => a.full_name.localeCompare(b.full_name, 'pt-BR'))
   }, [rows, search, companyFilter])
 
-  /** Exporta exatamente o que está na tela (busca + filtro de empresa). */
-  async function exportarXlsx() {
-    const cabecalho = ['Nome', 'Empresa', 'Cargo', 'Telefone', 'E-mail', 'Cidade', 'Pendências', 'Aviso prévio até']
-    const corpo = filtered.map(r => [
-      formatName(r.full_name),
-      r.companyName ?? '—',
-      r.jobTitle || '—',
-      r.phone ?? '',
-      r.email ?? '',
-      r.city ?? '',
-      r.pendencia === 'pendente' ? 'Pendente' : 'OK',
-      r.avisoAte ? dataBr(r.avisoAte) : '',
-    ])
-    const sufixo = companyFilter === 'all' ? '' : '-' + companyFilter.replace(/[^\w]+/g, '-')
-    baixarArquivo(await gerarXlsx([cabecalho, ...corpo], 'Contratados'), `contratados${sufixo}.xlsx`)
-  }
+  const [exportOpen, setExportOpen] = useState(false)
+  // A janela já abre na empresa filtrada na tela, se houver.
+  const empresaInicial = empresasRelatorio.find(e => e.nome === companyFilter)?.id ?? 'todas'
 
   return (
     <div className="space-y-3">
@@ -100,7 +95,7 @@ export function ContratadosTable({ rows, companyOptions }: Props) {
             {companyOptions.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Button variant="outline" onClick={exportarXlsx} disabled={filtered.length === 0} className="gap-1.5 shrink-0">
+        <Button variant="outline" onClick={() => setExportOpen(true)} disabled={rows.length === 0} className="gap-1.5 shrink-0">
           <Download className="w-4 h-4" />
           Exportar
         </Button>
@@ -199,6 +194,16 @@ export function ContratadosTable({ rows, companyOptions }: Props) {
         </table>
       </div>
 
+      {/* Modal Exportar relatório */}
+      {exportOpen && (
+        <ExportarRelatorioModal
+          empresas={empresasRelatorio}
+          camposPermitidos={camposPermitidos}
+          empresaInicial={empresaInicial}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
+
       {/* Modal Inserir faltas */}
       {faltaOpen && (
         <InserirFaltasModal
@@ -209,6 +214,143 @@ export function ContratadosTable({ rows, companyOptions }: Props) {
           onError={(m) => { setToast({ type: 'err', msg: m }); setTimeout(() => setToast(null), 4000) }}
         />
       )}
+    </div>
+  )
+}
+
+// ─── Modal do relatório (botão Exportar) ──────────────────────────────────────
+
+function ExportarRelatorioModal({
+  empresas, camposPermitidos, empresaInicial, onClose,
+}: {
+  empresas: { id: string; nome: string }[]
+  camposPermitidos: CampoRelatorio[]
+  empresaInicial: string
+  onClose: () => void
+}) {
+  const disponiveis = CAMPOS_RELATORIO.filter(c => camposPermitidos.includes(c.key))
+  const [empresa, setEmpresa] = useState(empresaInicial)
+  const [marcados, setMarcados] = useState<Set<CampoRelatorio>>(
+    new Set(camposPermitidos.includes('cargo') ? ['cargo'] : []),
+  )
+  const [formato, setFormato] = useState<'pdf' | 'xlsx'>('pdf')
+  const [gerando, setGerando] = useState(false)
+  const [erro, setErro] = useState('')
+
+  const todosMarcados = disponiveis.length > 0 && disponiveis.every(c => marcados.has(c.key))
+
+  function alternar(k: CampoRelatorio) {
+    setMarcados(prev => {
+      const n = new Set(prev)
+      if (n.has(k)) n.delete(k); else n.add(k)
+      return n
+    })
+  }
+
+  async function gerar() {
+    setErro('')
+    setGerando(true)
+    try {
+      // Na ordem da lista, não na ordem em que foram clicados.
+      const campos = disponiveis.map(c => c.key).filter(k => marcados.has(k))
+      const res = await fetch('/api/admin/relatorio-contratados', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ empresa, campos }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json.error || 'Erro ao montar o relatório.')
+      const lista = (json.empresas ?? []) as EmpresaRelatorio[]
+      if (lista.length === 0) throw new Error('Nenhum funcionário contratado para esta seleção.')
+
+      const nomeEmpresa = empresa === 'todas' ? '' : '-' + (empresas.find(e => e.id === empresa)?.nome ?? '').replace(/[^\w]+/g, '-')
+      if (formato === 'pdf') {
+        baixarArquivo(await gerarRelatorioContratadosPdf(lista, campos), `contratados${nomeEmpresa}.pdf`)
+      } else {
+        const rotulos = campos.map(k => CAMPOS_RELATORIO.find(c => c.key === k)?.rotulo ?? k)
+        const linhas = lista.flatMap(e => e.funcionarios.map(f => [
+          e.nome, e.cnpj ? formatarCnpj(e.cnpj) : '', f.nome, ...campos.map(k => f[k] ?? ''),
+        ]))
+        baixarArquivo(
+          await gerarXlsx([['Empresa', 'CNPJ', 'Nome', ...rotulos], ...linhas], 'Contratados'),
+          `contratados${nomeEmpresa}.xlsx`,
+        )
+      }
+      onClose()
+    } catch (e) {
+      setErro((e as Error).message || 'Erro ao gerar o relatório.')
+      setGerando(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/40 backdrop-blur-sm p-0 sm:p-4">
+      <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-xl w-full max-w-lg max-h-[92vh] flex flex-col">
+        <div className="flex items-center justify-between px-5 py-4 border-b">
+          <h2 className="text-base font-semibold text-gray-900">Exportar relatório de contratados</h2>
+          <button onClick={onClose} aria-label="Fechar" className="p-1 rounded-lg hover:bg-gray-100 text-gray-400"><X className="w-4 h-4" /></button>
+        </div>
+
+        <div className="px-5 py-4 space-y-4 overflow-y-auto">
+          {/* Empresa */}
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-gray-600">Empresa</label>
+            <select value={empresa} onChange={e => setEmpresa(e.target.value)}
+              className="h-10 w-full border border-gray-300 rounded-md px-3 text-sm bg-white">
+              <option value="todas">Todas as empresas (uma por página)</option>
+              {empresas.map(e => <option key={e.id} value={e.id}>{e.nome}</option>)}
+            </select>
+            <p className="text-[11px] text-muted-foreground">Cada página traz o nome da empresa e o CNPJ no cabeçalho.</p>
+          </div>
+
+          {/* Campos */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-gray-600">O que entra no relatório</label>
+              {disponiveis.length > 0 && (
+                <button type="button" className="text-xs text-primary hover:underline"
+                  onClick={() => setMarcados(todosMarcados ? new Set() : new Set(disponiveis.map(c => c.key)))}>
+                  {todosMarcados ? 'Desmarcar todos' : 'Marcar todos'}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <label className="flex items-center gap-2.5 px-3 py-2 rounded-lg border bg-gray-50 text-sm text-gray-500">
+                <input type="checkbox" checked disabled className="accent-primary w-4 h-4" />
+                Nome do funcionário <span className="text-[10.5px]">(sempre)</span>
+              </label>
+              {disponiveis.map(c => (
+                <label key={c.key}
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-sm cursor-pointer transition-colors ${marcados.has(c.key) ? 'border-emerald-300 bg-emerald-50 text-gray-900' : 'hover:bg-gray-50 text-gray-700'}`}>
+                  <input type="checkbox" checked={marcados.has(c.key)} onChange={() => alternar(c.key)} className="accent-primary w-4 h-4" />
+                  {c.rotulo}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Formato */}
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-gray-600">Formato</label>
+            <div className="grid grid-cols-2 gap-2">
+              {([['pdf', 'PDF', FileText], ['xlsx', 'Excel', FileSpreadsheet]] as const).map(([v, rotulo, Icone]) => (
+                <button key={v} type="button" onClick={() => setFormato(v)}
+                  className={`flex items-center justify-center gap-2 h-10 rounded-lg border text-sm font-medium transition-colors ${formato === v ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'text-gray-600 hover:bg-gray-50'}`}>
+                  <Icone className="w-4 h-4" />{rotulo}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {erro && <p className="text-xs text-red-600 flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5 shrink-0" />{erro}</p>}
+        </div>
+
+        <div className="flex justify-end gap-2 px-5 py-3 border-t bg-gray-50 rounded-b-none sm:rounded-b-2xl">
+          <Button variant="outline" onClick={onClose} disabled={gerando}>Cancelar</Button>
+          <Button onClick={gerar} disabled={gerando} className="gap-1.5">
+            {gerando ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />Gerando...</> : <><Download className="w-3.5 h-3.5" />Gerar relatório</>}
+          </Button>
+        </div>
+      </div>
     </div>
   )
 }

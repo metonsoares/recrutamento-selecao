@@ -6,6 +6,8 @@ import Link from 'next/link'
 import { UserCheck, ArrowLeft, Users } from 'lucide-react'
 import { ContratadosTable } from './contratados-table'
 import { emAvisoPrevio } from '@/lib/aviso-previo'
+import { getGrantedPerms } from '@/lib/permissions-server'
+import { CAMPOS_RELATORIO } from '@/lib/relatorio-contratados'
 
 export const dynamic = 'force-dynamic'
 
@@ -157,6 +159,17 @@ export default async function ContratadosPage() {
     new Set(tableRows.map(r => r.companyName).filter(Boolean) as string[])
   ).sort((a, b) => a.localeCompare(b, 'pt-BR'))
 
+  // Relatório (botão Exportar): empresas com id, e só os campos que este
+  // perfil pode ver — CPF, salário, banco… seguem a permissão da aba da ficha.
+  const idsComContratado = new Set(
+    contratados.map(c => getApp(c)?.admission_form?.selected_company_id).filter(Boolean) as string[],
+  )
+  const empresasRelatorio = [...idsComContratado]
+    .map(id => ({ id, nome: companyMap[id] ?? 'Empresa' }))
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+  const perms = await getGrantedPerms(role)
+  const camposPermitidos = CAMPOS_RELATORIO.filter(c => !c.perm || perms.has(c.perm)).map(c => c.key)
+
   return (
     <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-6">
 
@@ -202,7 +215,12 @@ export default async function ContratadosPage() {
 
       {/* Tabela */}
       {contratados.length > 0 && (
-        <ContratadosTable rows={tableRows} companyOptions={companyOptions} />
+        <ContratadosTable
+          rows={tableRows}
+          companyOptions={companyOptions}
+          empresasRelatorio={empresasRelatorio}
+          camposPermitidos={camposPermitidos}
+        />
       )}
     </div>
   )
