@@ -46,6 +46,8 @@ export interface EmpresaRelatorio {
   id: string
   /** Razão social (o que vai no papel); apelido quando não houver. */
   nome: string
+  /** Apelido da unidade: duas empresas podem ter a mesma razão social (ACRM). */
+  apelido: string | null
   cnpj: string | null
   funcionarios: FuncionarioRelatorio[]
 }
@@ -55,6 +57,8 @@ export function formatarCnpj(cnpj: string | null | undefined): string {
   const d = String(cnpj ?? '').replace(/\D/g, '')
   return d.length === 14 ? d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5') : String(cnpj ?? '')
 }
+
+const SEM_QUEBRA = new Set<CampoRelatorio>(['telefone', 'cpf', 'admissao', 'salario', 'advertencias'])
 
 /** Relatório em PDF: uma empresa por página, cabeçalho repetido se a lista virar a página. */
 export async function gerarRelatorioContratadosPdf(
@@ -86,7 +90,9 @@ export async function gerarRelatorioContratadosPdf(
       doc.setFont('helvetica', 'normal')
       doc.setFontSize(10)
       doc.setTextColor(80)
-      doc.text(emp.cnpj ? `CNPJ: ${formatarCnpj(emp.cnpj)}` : 'CNPJ não cadastrado', 40, 60)
+      const cnpj = emp.cnpj ? `CNPJ: ${formatarCnpj(emp.cnpj)}` : 'CNPJ não cadastrado'
+      const unidade = emp.apelido && emp.apelido !== emp.nome ? `   ·   ${emp.apelido}` : ''
+      doc.text(cnpj + unidade, 40, 60)
       doc.setFontSize(8.5)
       doc.setTextColor(120)
       const resumo = `Funcionários contratados: ${emp.funcionarios.length}   ·   Emitido em ${emitido}`
@@ -108,7 +114,11 @@ export async function gerarRelatorioContratadosPdf(
       styles: { fontSize: compacto ? 7.5 : 9, cellPadding: compacto ? 3.5 : 5, overflow: 'linebreak', valign: 'middle' },
       headStyles: { fillColor: [31, 67, 50], textColor: 255, fontStyle: 'bold' },
       alternateRowStyles: { fillColor: [246, 248, 247] },
-      columnStyles: { 0: { fontStyle: 'bold' } },
+      // Valor curto não quebra no meio ("R$" numa linha e o número na outra).
+      columnStyles: Object.fromEntries([
+        [0, { fontStyle: 'bold' }],
+        ...campos.map((k, i) => [i + 1, SEM_QUEBRA.has(k) ? { cellWidth: 'wrap' as const } : {}]),
+      ]),
       // Lista longa que vira a página continua com a empresa e o CNPJ no topo.
       didDrawPage: () => {
         if (doc.getNumberOfPages() > paginaInicial) desenharCabecalho()

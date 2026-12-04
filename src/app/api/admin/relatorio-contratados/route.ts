@@ -127,6 +127,7 @@ export async function POST(req: NextRequest) {
       return {
         id,
         nome: txt(e?.razao_social) || txt(e?.apelido) || 'Sem empresa definida',
+        apelido: txt(e?.apelido) || null,
         cnpj: txt(e?.cnpj) || null,
         funcionarios: funcionarios.sort((x, y) => x.nome.localeCompare(y.nome, 'pt-BR')),
       }

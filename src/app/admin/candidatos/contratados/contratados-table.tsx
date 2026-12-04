@@ -268,10 +268,10 @@ function ExportarRelatorioModal({
       } else {
         const rotulos = campos.map(k => CAMPOS_RELATORIO.find(c => c.key === k)?.rotulo ?? k)
         const linhas = lista.flatMap(e => e.funcionarios.map(f => [
-          e.nome, e.cnpj ? formatarCnpj(e.cnpj) : '', f.nome, ...campos.map(k => f[k] ?? ''),
+          e.nome, e.apelido ?? '', e.cnpj ? formatarCnpj(e.cnpj) : '', f.nome, ...campos.map(k => f[k] ?? ''),
         ]))
         baixarArquivo(
-          await gerarXlsx([['Empresa', 'CNPJ', 'Nome', ...rotulos], ...linhas], 'Contratados'),
+          await gerarXlsx([['Empresa', 'Unidade', 'CNPJ', 'Nome', ...rotulos], ...linhas], 'Contratados'),
           `contratados${nomeEmpresa}.xlsx`,
         )
       }
