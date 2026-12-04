@@ -271,13 +271,17 @@ function ExportarRelatorioModal({
         const rotulos = campos.map(k => CAMPOS_RELATORIO.find(c => c.key === k)?.rotulo ?? k)
         const abas = lista.map(e => ({
           nome: e.apelido || e.nome,
-          negrito: [0, 3],
+          // Título (0), cabeçalho da tabela (3) e a linha de total, que fica
+          // depois dos funcionários e de uma linha em branco (como no PDF).
+          negrito: [0, 3, 5 + e.funcionarios.length],
           linhas: [
             [e.nome],
             [e.cnpj ? `CNPJ: ${formatarCnpj(e.cnpj)}` : 'CNPJ não cadastrado', e.apelido && e.apelido !== e.nome ? e.apelido : ''],
             [],
             ['Nome', ...rotulos],
             ...e.funcionarios.map(f => [f.nome, ...campos.map(k => f[k] ?? '')]),
+            [],
+            ['Total de funcionários', e.funcionarios.length],
           ],
         }))
         baixarArquivo(await gerarXlsxAbas(abas), `contratados${nomeEmpresa}.xlsx`)
