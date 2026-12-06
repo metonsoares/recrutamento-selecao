@@ -1,8 +1,33 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
+import {
+  COOKIE_VER_COMO, COOKIE_VER_COMO_PENDENTE, ROTA_ENCERRAR_VER_COMO,
+} from '@/lib/ver-como-nomes'
 
 export const config = {
-  matcher: ['/admin/:path*', '/api/admin/:path*'],
+  // /api/** inteiro entra só para a trava do "ver como" (abaixo); o gate de
+  // login e a auditoria continuam valendo só para /admin e /api/admin.
+  matcher: ['/admin/:path*', '/api/:path*'],
+}
+
+const METODOS_DE_LEITURA = ['GET', 'HEAD', 'OPTIONS']
+/** GET que grava no banco. */
+const GET_QUE_GRAVA = [
+  /^\/api\/admin\/candidatos\/[^/]+\/contratos\/[^/]+\/d4sign\/?$/, // sincroniza a D4Sign
+  /^\/api\/admin\/notificacoes\/?$/, // grava os avisos de prazo a cada consulta
+]
+
+/**
+ * "Ver como o colaborador" (lib/ver-como.ts): com o cookie presente — válido,
+ * vencido ou adulterado, não importa — nada grava. Só o "Encerrar" passa.
+ * Vale para páginas (server actions) e para qualquer /api.
+ */
+function gravacaoBloqueada(req: NextRequest): boolean {
+  if (!req.cookies.get(COOKIE_VER_COMO)?.value) return false
+  const pathname = req.nextUrl.pathname
+  if (pathname === ROTA_ENCERRAR_VER_COMO) return false
+  if (!METODOS_DE_LEITURA.includes(req.method)) return true
+  return GET_QUE_GRAVA.some((re) => re.test(pathname))
 }
 
 /** Papéis que a pré-visualização do Portal aceita. */
@@ -95,6 +120,21 @@ type ProxyUser = { id: string; email?: string | null } | null
 
 export async function proxy(req: NextRequest) {
   const pathname = req.nextUrl.pathname
+
+  if (gravacaoBloqueada(req)) {
+    return NextResponse.json(
+      {
+        error: 'Visualização (ver como o colaborador): nada é gravado. Encerre a visualização para voltar a editar.',
+        code: 'ver_como_somente_leitura',
+      },
+      { status: 403 },
+    )
+  }
+  // Fora de /admin e /api/admin o proxy só existia para a trava acima.
+  if (!pathname.startsWith('/admin') && !pathname.startsWith('/api/admin')) {
+    return NextResponse.next()
+  }
+
   const res = NextResponse.next()
 
   // Resolve o usuário uma vez — usado para o GATE de auth e para a auditoria.
@@ -124,6 +164,17 @@ export async function proxy(req: NextRequest) {
   )
   if (isAdminApi && !isInternal && !user) {
     return NextResponse.json({ error: 'Não autenticado.' }, { status: 401 })
+  }
+
+  // --- "Ver como" pendente: o master entrou agora (o passe esperava num
+  // cookie curto); volta para a rota que confere o passe e abre a visualização.
+  if (
+    user && pathname.startsWith('/admin') && req.method === 'GET' &&
+    req.cookies.get(COOKIE_VER_COMO_PENDENTE)?.value
+  ) {
+    const red = NextResponse.redirect(new URL('/api/ver-como?pendente=1', req.url))
+    res.cookies.getAll().forEach((c) => red.cookies.set(c))
+    return red
   }
 
   // --- Pré-visualização de perfil (só troca a TELA, nunca o acesso) ---
@@ -186,7 +237,8 @@ async function logActivity(req: NextRequest, user: ProxyUser) {
   if (!url || !service) return
 
   const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || null
-  const action = describe(method, pathname, isNavigation)
+  const action = describe(method, pathname, isNavigation) +
+    (req.cookies.get(COOKIE_VER_COMO)?.value ? ' (ver como o colaborador)' : '')
 
   await fetch(`${url}/rest/v1/audit_logs`, {
     method: 'POST',

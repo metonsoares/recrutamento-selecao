@@ -8,6 +8,7 @@ import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { portalBridge } from '@/lib/portal-bridge'
 import { sincronizarItensDoAppAvarias } from '@/lib/sincronizar-itens-avaria'
 import { LancamentosClient, LinhaLancamento, EmpresaOpcao, RegistroLancamento, AvariaCentral } from './lancamentos-client'
+import { temCookieVerComo } from '@/lib/ver-como'
 
 export const dynamic = 'force-dynamic'
 
@@ -147,7 +148,8 @@ export default async function LancamentosPage({
     // para o preenchimento automático já conhecê-los.
     const [resp] = await Promise.all([
       portalBridge<{ avarias?: AvariaCentral[] }>('avarias', { competencia }),
-      sincronizarItensDoAppAvarias(),
+      // Em "ver como o colaborador" nada grava: só lê o que já está aqui.
+      temCookieVerComo().then((vendo) => (vendo ? undefined : sincronizarItensDoAppAvarias())),
     ])
     avariasCentral = Array.isArray(resp?.avarias) ? resp.avarias : []
     const { data: itensCad } = await supabase

@@ -10,17 +10,49 @@ import { versaoAtual } from '@/lib/versao'
 import { getEffectiveRole } from '@/lib/portal-perfil'
 import { getGrantedPerms } from '@/lib/permissions-server'
 import { ROLE_LABELS, ALL_ROLES, type Role } from '@/lib/permissions'
+import { COOKIE_VER_COMO, ROTA_ENCERRAR_VER_COMO } from '@/lib/ver-como-nomes'
+
+/** Faixa do "ver como o colaborador" (lib/ver-como.ts). */
+function AvisoVerComo({ texto }: { texto: React.ReactNode }) {
+  return (
+    <div className="m-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 flex items-center gap-2 flex-wrap text-left">
+      <span className="text-[13px] text-amber-900">{texto}</span>
+      <form method="post" action={ROTA_ENCERRAR_VER_COMO} className="ml-auto">
+        <button type="submit"
+          className="min-h-9 rounded-lg bg-amber-900 px-3 text-[13px] font-semibold text-white hover:bg-amber-950">
+          Encerrar visualização
+        </button>
+      </form>
+    </div>
+  )
+}
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const { user, role } = await getEffectiveRole()
+  const { user, role, verComo } = await getEffectiveRole()
 
   if (!user) redirect('/login')
+
+  // "Ver como o colaborador": o papel acima já é o da pessoa e o proxy recusa
+  // qualquer gravação enquanto o cookie existir. Cookie sem visualização
+  // válida (venceu ou foi encerrada em outra aba) = ainda travado: avisa e
+  // oferece sair.
+  const cookieVerComo = !!(await cookies()).get(COOKIE_VER_COMO)?.value
+  const aviso = verComo ? (
+    <AvisoVerComo texto={<>
+      Vendo como <strong>{verComo.alvoNome || verComo.alvoEmail}</strong> ({ROLE_LABELS[verComo.alvoRole] ?? verComo.alvoPerfil}),
+      com as telas e os dados que o perfil dessa pessoa vê. Só visualização: nada é gravado. Termina às{' '}
+      {new Date(verComo.expiraEm).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })}.
+    </>} />
+  ) : cookieVerComo ? (
+    <AvisoVerComo texto="A visualização como colaborador terminou. Encerre para voltar a usar o Recrutamento normalmente." />
+  ) : null
 
   // Operador e Usuário Externo não têm acesso ao painel
   if (role === 'operador' || role === 'externo') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-muted/30 p-6 text-center">
         <div className="max-w-sm">
+          {aviso}
           <h1 className="text-xl font-bold text-gray-900">Acesso restrito</h1>
           <p className="text-sm text-muted-foreground mt-2">Seu perfil não tem permissão para acessar o painel administrativo. Fale com um administrador.</p>
         </div>
@@ -32,7 +64,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   // com ?perfil=…&preview=1 e o proxy guarda num cookie). É só a tela — todo
   // guard de página e de API continua usando o papel REAL, logo isto não
   // concede nem restringe acesso a nada.
-  const podePreVisualizar = role === 'master' || role === 'admin'
+  const podePreVisualizar = !verComo && !cookieVerComo && (role === 'master' || role === 'admin')
   const cookiePreview = (await cookies()).get('bdt_preview_perfil')?.value
   const perfilPreview: Role | null =
     podePreVisualizar && cookiePreview && (ALL_ROLES as string[]).includes(cookiePreview)
@@ -50,7 +82,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   // Nome e perfil mostrados no menu do usuário. O nome vem do cadastro do
   // Portal (gravado no metadata ao provisionar); sem ele, o começo do e-mail
   // ainda identifica quem está logado melhor que um avatar mudo.
-  const nome =
+  const nome = verComo ? (verComo.alvoNome || verComo.alvoEmail) :
     (user.user_metadata?.full_name as string | undefined)?.trim() ||
     (user.user_metadata?.name as string | undefined)?.trim() ||
     (user.email ?? '').split('@')[0]
@@ -95,6 +127,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           />
         </header>
 
+      {aviso}
       {perfilPreview && (
         <div>
           <div className="m-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 flex items-center gap-2 flex-wrap">

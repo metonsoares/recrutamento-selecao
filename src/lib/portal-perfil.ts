@@ -4,6 +4,7 @@ import { createSupabaseServerClient } from '@/lib/supabase-server'
 import { createPortalClient } from '@/lib/portal-supabase'
 import { portalBridge } from '@/lib/portal-bridge'
 import { perfilToRole, type Role } from '@/lib/permissions'
+import { visualizacaoDoCookie, type VerComoAtivo } from '@/lib/ver-como'
 
 /**
  * "Donos" do sistema: SEMPRE Master (break-glass). Garante que o administrador
@@ -70,16 +71,31 @@ export const resolvePortalRole = cache(async (email: string): Promise<Role | nul
  * para verificar não é acesso. A única exceção é o break-glass por
  * OWNER_EMAILS, resolvido antes disso em `resolvePortalRole`.
  */
-export const getEffectiveRole = cache(async (): Promise<{ user: User | null; role: Role }> => {
+export const getEffectiveRole = cache(async (): Promise<{
+  user: User | null
+  role: Role
+  /** Papel do próprio usuário logado (difere de `role` só no "ver como"). */
+  papelReal: Role
+  /** "Ver como o colaborador" ativo: `role` é o da pessoa, nada grava. */
+  verComo: VerComoAtivo | null
+}> => {
   const supabase = await createSupabaseServerClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { user: null, role: 'externo' }
+  if (!user) return { user: null, role: 'externo', papelReal: 'externo', verComo: null }
   const portalRole = await resolvePortalRole(user.email ?? '')
   if (!portalRole) {
     // Sem e-mail no log: serve para diagnosticar indisponibilidade do Portal,
     // não para rastrear pessoa.
     console.warn('[perfil] Portal não confirmou o acesso — negando (externo).')
-    return { user, role: 'externo' }
+    return { user, role: 'externo', papelReal: 'externo', verComo: null }
   }
-  return { user, role: portalRole }
+  // "Ver como": só vale para quem É master agora (conferido ao vivo acima) e
+  // só para a visualização que esse mesmo master abriu. O papel efetivo passa
+  // a ser o da pessoa — nunca mais que master, e a escrita fica bloqueada no
+  // proxy enquanto o cookie existir (lib/ver-como.ts).
+  if (portalRole === 'master' && user.email) {
+    const verComo = await visualizacaoDoCookie(user.email)
+    if (verComo) return { user, role: verComo.alvoRole, papelReal: portalRole, verComo }
+  }
+  return { user, role: portalRole, papelReal: portalRole, verComo: null }
 })

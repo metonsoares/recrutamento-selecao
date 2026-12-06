@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useSyncExternalStore } from 'react'
 import { useRouter } from 'next/navigation'
 import { createSupabaseBrowserClient } from '@/lib/supabase-browser'
 import { Button } from '@/components/ui/button'
@@ -17,6 +17,13 @@ export default function LoginPage() {
   // Enquanto processa, mostramos "Entrando..." em vez do formulário.
   // Inicia em `false` (igual no servidor e no cliente) para evitar erro de hidratação.
   const [ssoProcessing, setSsoProcessing] = useState(false)
+  // Veio do olho "ver como" do Portal sem estar logado aqui: o passe ficou
+  // guardado por 5 min e a visualização abre sozinha depois do login.
+  const aguardandoVerComo = useSyncExternalStore(
+    () => () => {},
+    () => new URLSearchParams(window.location.search).get('ver_como') === '1',
+    () => false,
+  )
 
   useEffect(() => {
     // Captura o hash ANTES de inicializar o client (evita corrida com o
@@ -78,6 +85,12 @@ export default function LoginPage() {
           </div>
           <CardTitle className="text-xl sm:text-2xl font-bold">Banco de Talentos do Ton</CardTitle>
           <CardDescription>Acesso restrito ao painel administrativo</CardDescription>
+          {aguardandoVerComo && (
+            <p className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-[13px] text-amber-900 text-left">
+              Para ver como o colaborador, entre no Recrutamento pelo Portal (Hub) nesta mesma janela
+              do navegador, nos próximos 4 minutos. A visualização abre sozinha.
+            </p>
+          )}
         </CardHeader>
         <CardContent>
           {ssoProcessing ? (

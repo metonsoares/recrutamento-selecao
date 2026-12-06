@@ -64,6 +64,9 @@ export function MenuUsuario({
   }, [aberto])
 
   async function sair() {
+    // Encerra também um "ver como o colaborador" aberto (computador
+    // compartilhado: o próximo usuário não herda a trava de escrita).
+    await fetch('/api/ver-como/encerrar', { method: 'POST', redirect: 'manual' }).catch(() => {})
     const supabase = createSupabaseBrowserClient()
     await supabase.auth.signOut()
     router.push('/login')

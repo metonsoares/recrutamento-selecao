@@ -3,6 +3,7 @@ import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { LANCAMENTOS } from '@/lib/folha-lancamentos'
 import { sincronizarItensDoAppAvarias } from '@/lib/sincronizar-itens-avaria'
 import { ItensAvariaClient, ItemAvaria } from './itens-avaria-client'
+import { temCookieVerComo } from '@/lib/ver-como'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,7 +16,8 @@ export const dynamic = 'force-dynamic'
 export default async function ItensAvariaPage() {
   await requireAnyRole(LANCAMENTOS['avarias'].perfis)
   // O que está cadastrado no app Avarias e falta aqui entra sozinho.
-  await sincronizarItensDoAppAvarias()
+  // Em "ver como o colaborador" nada grava: só lê o que já está aqui.
+  if (!(await temCookieVerComo())) await sincronizarItensDoAppAvarias()
   const supabase = await createSupabaseServiceClient()
 
   const { data } = await supabase
