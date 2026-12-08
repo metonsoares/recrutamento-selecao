@@ -55,25 +55,35 @@ export async function POST(req: NextRequest) {
     const sessao = await abrirSessaoRhid()
     const pessoas = await listarPessoas(sessao)
 
-    // CPF é a chave: o RHiD não conhece o id do nosso app.
-    const idPorCpf = new Map<string, number>()
-    for (const p of pessoas) if (!idPorCpf.has(p.cpf)) idPorCpf.set(p.cpf, p.id)
+    // CPF é a chave: o RHiD não conhece o id do nosso app. O mesmo CPF pode
+    // ter mais de um cadastro no RHiD (o antigo, de antes de uma recontratação
+    // ou troca de empresa, fica lá sem marcações) — então lê todos.
+    const idsPorCpf = new Map<string, number[]>()
+    for (const p of pessoas) idsPorCpf.set(p.cpf, [...(idsPorCpf.get(p.cpf) ?? []), p.id])
 
-    const casados: { candidate_id: string; rhidId: number }[] = []
+    const casados: { candidate_id: string; rhidIds: number[] }[] = []
     for (const p of comCpf) {
-      const rhidId = idPorCpf.get(p.cpf)
-      if (rhidId == null) pendentes[p.candidate_id] = 'nao_encontrado'
-      else casados.push({ candidate_id: p.candidate_id, rhidId })
+      const rhidIds = idsPorCpf.get(p.cpf)
+      if (!rhidIds?.length) pendentes[p.candidate_id] = 'nao_encontrado'
+      else casados.push({ candidate_id: p.candidate_id, rhidIds })
     }
 
     const porId = casados.length
-      ? await faltasPorDia(sessao, Array.from(new Set(casados.map(c => c.rhidId))), ini, fim)
+      ? await faltasPorDia(sessao, Array.from(new Set(casados.flatMap(c => c.rhidIds))), ini, fim)
       : new Map<number, string[]>()
 
+    // Com cadastro duplicado vale o que tem ponto de verdade: o de menos faltas
+    // (o cadastro parado acusa falta em todo dia de escala).
     const faltas: Record<string, string[]> = {}
-    for (const c of casados) faltas[c.candidate_id] = porId.get(c.rhidId) ?? []
+    let duplicados = 0
+    for (const c of casados) {
+      if (c.rhidIds.length > 1) duplicados++
+      faltas[c.candidate_id] = c.rhidIds
+        .map(id => porId.get(id) ?? [])
+        .reduce((menor, atual) => (atual.length < menor.length ? atual : menor))
+    }
 
-    return NextResponse.json({ ok: true, periodo: { ini, fim }, faltas, pendentes })
+    return NextResponse.json({ ok: true, periodo: { ini, fim }, faltas, pendentes, duplicados })
   } catch (err) {
     if (err instanceof ErroRhid) {
       return NextResponse.json({ error: err.message }, { status: err.status })

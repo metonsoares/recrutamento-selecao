@@ -58,7 +58,7 @@ interface EstadoRhid {
 }
 
 interface Comparacao {
-  status: 'confere' | 'diverge' | 'sem_rhid'
+  status: 'confere' | 'diverge' | 'sem_rhid' | 'intermitente'
   rhid: string[]
   soRhid: string[]
   soApp: string[]
@@ -158,15 +158,21 @@ export function FaltasClient({
       // No mês em andamento o RHiD só foi lido até ontem: falta lançada para
       // hoje ou adiante ainda não tem como aparecer lá.
       const soApp = l.datasInjustificadas.filter(d => !noRhid.has(d) && (!rhid.ate || d <= rhid.ate))
-      m.set(l.candidate_id, {
-        status: soRhid.length || soApp.length ? 'diverge' : 'confere',
-        rhid: datasRhid, soRhid, soApp,
-      })
+      // Intermitente só trabalha quando é chamado: o RHiD acusa falta em todo
+      // dia de escala em que não foi convocado. Mostra o número, não compara.
+      const status: Comparacao['status'] = l.vinculo === 'intermitente'
+        ? 'intermitente'
+        : soRhid.length || soApp.length ? 'diverge' : 'confere'
+      m.set(l.candidate_id, { status, rhid: datasRhid, soRhid, soApp })
     }
     return m
   }, [linhas, rhid])
 
-  const faltasRhid = (l: LinhaFalta) => comparacoes.get(l.candidate_id)?.rhid.length ?? 0
+  /** Faltas do RHiD que contam (intermitente fica de fora: dia sem convocação não é falta). */
+  const faltasRhid = (l: LinhaFalta) => {
+    const c = comparacoes.get(l.candidate_id)
+    return c && c.status !== 'intermitente' ? c.rhid.length : 0
+  }
   const diverge = (l: LinhaFalta) => comparacoes.get(l.candidate_id)?.status === 'diverge'
 
   const filtradas = linhas.filter(l => {
@@ -193,6 +199,7 @@ export function FaltasClient({
     if (!c) return rhid.estado === 'erro' ? 'RHiD indisponível' : '—'
     if (c.status === 'sem_rhid') return c.motivo ? MOTIVO_LABEL[c.motivo] : '—'
     if (c.status === 'confere') return 'Confere'
+    if (c.status === 'intermitente') return 'Não compara (intermitente)'
     const partes: string[] = []
     if (c.soRhid.length) partes.push(`Só no RHiD: ${c.soRhid.map(dataCurta).join(', ')}`)
     if (c.soApp.length) partes.push(`Só no app: ${c.soApp.map(dataCurta).join(', ')}`)
@@ -563,6 +570,9 @@ function CelulaRhid({ estado, comparacao }: { estado: EstadoRhid['estado']; comp
 function CelulaComparacao({ estado, comparacao }: { estado: EstadoRhid['estado']; comparacao?: Comparacao }) {
   if (estado === 'carregando') return <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
   if (estado === 'erro' || !comparacao || comparacao.status === 'sem_rhid') return <span className="text-gray-400">—</span>
+  if (comparacao.status === 'intermitente') {
+    return <span className="text-[11px] text-gray-500" title="Intermitente trabalha quando é convocado: dia sem ponto não é falta.">Não compara (intermitente)</span>
+  }
   if (comparacao.status === 'confere') {
     return (
       <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-emerald-100 text-emerald-700">
