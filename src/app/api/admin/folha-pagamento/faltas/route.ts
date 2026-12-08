@@ -23,6 +23,8 @@ interface ItemEntrada {
   empresa_nome?: string | null
   dias?: unknown
   rhid?: unknown
+  /** Cargo de confiança: o número foi informado à mão — guarda mesmo se for zero. */
+  manual?: boolean
   observacao?: string | null
 }
 
@@ -45,6 +47,8 @@ export async function POST(req: NextRequest) {
     const itens = (Array.isArray(body.itens) ? body.itens : []) as ItemEntrada[]
     const linhasBase = itens
       .filter(i => i && typeof i.candidate_id === 'string' && i.candidate_id)
+      // Cargo de confiança com número manual fica mesmo com zero (o mês reabre preenchido).
+      .filter(i => i.manual === true || inteiro(i.dias) > 0 || inteiro(i.rhid) > 0)
       .map(i => ({
         candidate_id: i.candidate_id,
         nome: String(i.nome ?? '').trim() || '—',
@@ -55,7 +59,6 @@ export async function POST(req: NextRequest) {
         quantidade2: inteiro(i.rhid),
         observacao: String(i.observacao ?? '').trim().slice(0, 500) || null,
       }))
-      .filter(l => l.quantidade > 0 || l.quantidade2 > 0)
 
     const supabase = await createSupabaseServiceClient()
     const auth = await createSupabaseServerClient()

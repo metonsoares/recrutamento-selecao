@@ -32,6 +32,13 @@ export interface LinhaFalta {
   datasInjustificadas: string[]
   /** Dias fora com motivo (afastamento, férias): falta do RHiD ali não é divergência. */
   datasCobertas: string[]
+  /** Cargo de confiança (ficha): não bate ponto — falta é informada à mão. */
+  confianca: boolean
+}
+
+/** Quem não é consultado no RHiD (pedido do dono, 08/12/2026). */
+function foraDoRhid(l: LinhaFalta): boolean {
+  return l.confianca || l.vinculo === 'intermitente'
 }
 
 export interface EmpresaOpcao { id: string; nome: string }
@@ -58,8 +65,13 @@ interface EstadoRhid {
 }
 
 interface Comparacao {
-  status: 'confere' | 'diverge' | 'sem_rhid' | 'intermitente'
+  status: 'confere' | 'diverge' | 'sem_rhid' | 'intermitente' | 'manual_pendente'
+  /** De onde vem o número comparado. */
+  origem: 'rhid' | 'manual' | 'nenhuma'
+  /** Datas de falta segundo o RHiD (vazio quando a origem não é o RHiD). */
   rhid: string[]
+  /** Faltas informadas à mão (cargo de confiança). */
+  manual?: number
   soRhid: string[]
   soApp: string[]
   motivo?: Motivo
@@ -86,6 +98,21 @@ const MOTIVO_LABEL: Record<Motivo, string> = {
   nao_encontrado: 'Não está no RHiD',
 }
 
+/** ['05/11','06/11','08/11'] → [['05/11','06/11'], ['08/11']] (datas yyyy-mm-dd em ordem). */
+function blocosSeguidos(datas: string[]): string[][] {
+  const blocos: string[][] = []
+  for (const d of [...datas].sort()) {
+    const ultimo = blocos[blocos.length - 1]
+    const anterior = ultimo?.[ultimo.length - 1]
+    const seguinte = anterior
+      ? new Date(Date.UTC(+anterior.slice(0, 4), +anterior.slice(5, 7) - 1, +anterior.slice(8, 10) + 1)).toISOString().slice(0, 10)
+      : null
+    if (ultimo && seguinte === d) ultimo.push(d)
+    else blocos.push([d])
+  }
+  return blocos
+}
+
 /** Busca as faltas do mês no RHiD (via API) e devolve o estado pronto. */
 async function lerFaltasRhid(competencia: string, linhas: LinhaFalta[]): Promise<EstadoRhid> {
   try {
@@ -93,7 +120,8 @@ async function lerFaltasRhid(competencia: string, linhas: LinhaFalta[]): Promise
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         competencia,
-        colaboradores: linhas.map(l => ({ candidate_id: l.candidate_id, cpf: l.cpf })),
+        // Cargo de confiança e intermitente não batem ponto: ficam de fora.
+        colaboradores: linhas.filter(l => !foraDoRhid(l)).map(l => ({ candidate_id: l.candidate_id, cpf: l.cpf })),
       }),
     })
     const d = await res.json().catch(() => ({}))
@@ -112,12 +140,14 @@ async function lerFaltasRhid(competencia: string, linhas: LinhaFalta[]): Promise
 }
 
 export function FaltasClient({
-  competencia, linhas, empresas, aprovacao,
+  competencia, linhas, empresas, aprovacao, manualAprovado,
 }: {
   competencia: string
   linhas: LinhaFalta[]
   empresas: EmpresaOpcao[]
   aprovacao: Aprovacao | null
+  /** candidate_id → faltas informadas à mão na última aprovação do mês. */
+  manualAprovado: Record<string, number>
 }) {
   const router = useRouter()
   const [busca, setBusca] = useState('')
@@ -129,6 +159,9 @@ export function FaltasClient({
   const [salvando, setSalvando] = useState(false)
   const [erro, setErro] = useState('')
   const [ok, setOk] = useState('')
+  // Faltas do cargo de confiança, digitadas aqui; mês aprovado reabre com o que foi aprovado.
+  const [manual, setManual] = useState<Record<string, string>>(
+    () => Object.fromEntries(Object.entries(manualAprovado).map(([id, n]) => [id, String(n)])))
 
   // Faltas do RHiD: puxa sozinho ao abrir o mês (leva uns 20 s para todos).
   // A página remonta esta tela a cada mês (key), então o estado inicial já é
@@ -146,10 +179,26 @@ export function FaltasClient({
   /** O que o RHiD diz × o que está lançado no app, por colaborador. */
   const comparacoes = useMemo(() => {
     const m = new Map<string, Comparacao>()
-    if (rhid.estado !== 'ok') return m
     for (const l of linhas) {
+      // Intermitente só trabalha quando é chamado: não consulta nem compara.
+      if (l.vinculo === 'intermitente' && !l.confianca) {
+        m.set(l.candidate_id, { status: 'intermitente', origem: 'nenhuma', rhid: [], soRhid: [], soApp: [] })
+        continue
+      }
+      // Cargo de confiança: o número digitado aqui contra as faltas do app.
+      if (l.confianca) {
+        const bruto = (manual[l.candidate_id] ?? '').trim()
+        const n = bruto === '' ? undefined : Math.max(0, Math.trunc(Number(bruto)) || 0)
+        const app = l.datasInjustificadas.length
+        m.set(l.candidate_id, {
+          status: n === undefined ? 'manual_pendente' : n === app ? 'confere' : 'diverge',
+          origem: 'manual', rhid: [], manual: n, soRhid: [], soApp: [],
+        })
+        continue
+      }
+      if (rhid.estado !== 'ok') continue
       const motivo = rhid.pendentes[l.candidate_id]
-      if (motivo) { m.set(l.candidate_id, { status: 'sem_rhid', rhid: [], soRhid: [], soApp: [], motivo }); continue }
+      if (motivo) { m.set(l.candidate_id, { status: 'sem_rhid', origem: 'nenhuma', rhid: [], soRhid: [], soApp: [], motivo }); continue }
       const datasRhid = rhid.faltas[l.candidate_id] ?? []
       const noRhid = new Set(datasRhid)
       const noApp = new Set(l.datasInjustificadas)
@@ -158,21 +207,22 @@ export function FaltasClient({
       // No mês em andamento o RHiD só foi lido até ontem: falta lançada para
       // hoje ou adiante ainda não tem como aparecer lá.
       const soApp = l.datasInjustificadas.filter(d => !noRhid.has(d) && (!rhid.ate || d <= rhid.ate))
-      // Intermitente só trabalha quando é chamado: o RHiD acusa falta em todo
-      // dia de escala em que não foi convocado. Mostra o número, não compara.
-      const status: Comparacao['status'] = l.vinculo === 'intermitente'
-        ? 'intermitente'
-        : soRhid.length || soApp.length ? 'diverge' : 'confere'
-      m.set(l.candidate_id, { status, rhid: datasRhid, soRhid, soApp })
+      m.set(l.candidate_id, {
+        status: soRhid.length || soApp.length ? 'diverge' : 'confere',
+        origem: 'rhid', rhid: datasRhid, soRhid, soApp,
+      })
     }
     return m
-  }, [linhas, rhid])
+  }, [linhas, rhid, manual])
 
-  /** Faltas do RHiD que contam (intermitente fica de fora: dia sem convocação não é falta). */
+  /** Faltas segundo a fonte de conferência: RHiD, ou o número manual do cargo de confiança. */
   const faltasRhid = (l: LinhaFalta) => {
     const c = comparacoes.get(l.candidate_id)
-    return c && c.status !== 'intermitente' ? c.rhid.length : 0
+    if (!c) return 0
+    if (c.origem === 'manual') return c.manual ?? 0
+    return c.origem === 'rhid' ? c.rhid.length : 0
   }
+  const pendentesManual = linhas.filter(l => comparacoes.get(l.candidate_id)?.status === 'manual_pendente')
   const diverge = (l: LinhaFalta) => comparacoes.get(l.candidate_id)?.status === 'diverge'
 
   const filtradas = linhas.filter(l => {
@@ -198,8 +248,10 @@ export function FaltasClient({
     const c = comparacoes.get(l.candidate_id)
     if (!c) return rhid.estado === 'erro' ? 'RHiD indisponível' : '—'
     if (c.status === 'sem_rhid') return c.motivo ? MOTIVO_LABEL[c.motivo] : '—'
+    if (c.status === 'intermitente') return 'Intermitente (fora do RHiD)'
+    if (c.status === 'manual_pendente') return 'Cargo de confiança: faltas não informadas'
     if (c.status === 'confere') return 'Confere'
-    if (c.status === 'intermitente') return 'Não compara (intermitente)'
+    if (c.origem === 'manual') return `Manual: ${c.manual ?? 0} · App: ${l.datasInjustificadas.length}`
     const partes: string[] = []
     if (c.soRhid.length) partes.push(`Só no RHiD: ${c.soRhid.map(dataCurta).join(', ')}`)
     if (c.soApp.length) partes.push(`Só no app: ${c.soApp.map(dataCurta).join(', ')}`)
@@ -212,8 +264,8 @@ export function FaltasClient({
     return [
       formatName(l.nome), l.empresa ?? '—', l.cargo ?? '—',
       l.dias, l.registros, l.datas.map(dataCurta).join(', '),
-      c && c.status !== 'sem_rhid' ? c.rhid.length : '—',
-      c ? c.rhid.map(dataCurta).join(', ') : '',
+      c?.origem === 'manual' ? (c.manual ?? '—') : c?.origem === 'rhid' ? c.rhid.length : '—',
+      c?.origem === 'manual' ? 'Manual (cargo de confiança)' : c ? c.rhid.map(dataCurta).join(', ') : '',
       textoComparacao(l),
     ]
   })
@@ -237,9 +289,37 @@ export function FaltasClient({
   }
 
   // O mês inteiro (todas as empresas), não só o que está filtrado na tela.
-  const paraAprovar = linhas.filter(l => l.dias > 0 || faltasRhid(l) > 0)
+  const paraAprovar = linhas.filter(l => l.dias > 0 || faltasRhid(l) > 0
+    || (l.confianca && comparacoes.get(l.candidate_id)?.manual !== undefined))
   const diasRhidTotal = linhas.reduce((s, l) => s + faltasRhid(l), 0)
   const diasAppTotal = linhas.reduce((s, l) => s + l.dias, 0)
+
+  /** Faltas que só o RHiD tem → gravadas na ficha como injustificadas. */
+  const [registrando, setRegistrando] = useState<{ linha: LinhaFalta; datas: string[] } | null>(null)
+  async function registrarFaltas() {
+    if (!registrando) return
+    setSalvando(true); setErro(''); setOk('')
+    const { linha, datas } = registrando
+    try {
+      // Dias seguidos viram um lançamento só (05/11 a 14/11 = 10 dias).
+      for (const bloco of blocosSeguidos(datas)) {
+        const res = await fetch(`/api/admin/candidatos/${linha.candidate_id}/absences`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            absence_date: bloco[0], days: bloco.length, kind: 'injustificada',
+            comment: 'Registrada a partir do RHiD (Faltas registradas).',
+          }),
+        })
+        const d = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(d.error || 'Erro ao registrar a falta.')
+      }
+      setOk(`${datas.length} falta(s) de ${formatName(linha.nome)} registrada(s) na ficha.`)
+      setRegistrando(null)
+      router.refresh()
+    } catch (e) {
+      setErro((e as Error).message)
+    } finally { setSalvando(false) }
+  }
 
   async function aprovar() {
     setSalvando(true); setErro(''); setOk('')
@@ -252,9 +332,13 @@ export function FaltasClient({
             candidate_id: l.candidate_id, nome: l.nome, cargo: l.cargo,
             empresa_id: l.empresa_id, empresa_nome: l.empresa,
             dias: l.dias, rhid: faltasRhid(l),
+            // Guarda o número manual mesmo quando é zero: o mês reabre preenchido.
+            manual: l.confianca && comparacoes.get(l.candidate_id)?.manual !== undefined,
             observacao: [
               l.datas.length ? `App: ${l.datas.map(dataCurta).join(', ')}` : '',
-              faltasRhid(l) ? `RHiD: ${(comparacoes.get(l.candidate_id)?.rhid ?? []).map(dataCurta).join(', ')}` : '',
+              l.confianca
+                ? `Manual (cargo de confiança): ${comparacoes.get(l.candidate_id)?.manual ?? '—'}`
+                : faltasRhid(l) ? `RHiD: ${(comparacoes.get(l.candidate_id)?.rhid ?? []).map(dataCurta).join(', ')}` : '',
               diverge(l) ? textoComparacao(l) : '',
             ].filter(Boolean).join(' | '),
           })),
@@ -345,7 +429,7 @@ export function FaltasClient({
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />{ok}
         </div>
       )}
-      {erro && !confirmando && (
+      {erro && !confirmando && !registrando && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-[13px] text-red-800 flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />{erro}
         </div>
@@ -468,10 +552,29 @@ export function FaltasClient({
                       )}
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
-                      <CelulaRhid estado={rhid.estado} comparacao={c} />
+                      {l.confianca ? (
+                        <div>
+                          <input type="number" min={0} max={31} inputMode="numeric"
+                            value={manual[l.candidate_id] ?? ''} placeholder="—"
+                            onChange={e => setManual(m => ({ ...m, [l.candidate_id]: e.target.value.replace(/\D/g, '').slice(0, 2) }))}
+                            aria-label={`Faltas de ${formatName(l.nome)} (manual)`}
+                            className="h-8 w-16 border border-gray-300 rounded-md px-2 text-sm bg-white text-right" />
+                          <span className="block text-[10px] text-muted-foreground mt-0.5">Cargo de confiança · manual</span>
+                        </div>
+                      ) : l.vinculo === 'intermitente' ? (
+                        <span className="text-[11px] text-gray-500">Intermitente · fora do RHiD</span>
+                      ) : (
+                        <CelulaRhid estado={rhid.estado} comparacao={c} />
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
-                      <CelulaComparacao estado={rhid.estado} comparacao={c} />
+                      <CelulaComparacao estado={rhid.estado} comparacao={c} app={l.datasInjustificadas.length} />
+                      {c?.origem === 'rhid' && c.soRhid.length > 0 && (
+                        <button onClick={() => { setErro(''); setRegistrando({ linha: l, datas: c.soRhid }) }}
+                          className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50">
+                          <CalendarX className="w-3 h-3" />Registrar faltas injustificadas
+                        </button>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-gray-600 hidden xl:table-cell">
                       {l.datas.length > 0 ? l.datas.map(dataCurta).join(', ') : '—'}
@@ -499,6 +602,40 @@ export function FaltasClient({
         </div>
       </div>
 
+      {/* Registrar na ficha as faltas que só o RHiD tem */}
+      {registrando && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          onClick={() => !salvando && setRegistrando(null)}>
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-2.5 px-5 py-4 border-b">
+              <div className="w-9 h-9 rounded-full bg-red-50 flex items-center justify-center shrink-0">
+                <CalendarX className="w-4 h-4 text-red-600" />
+              </div>
+              <h2 className="text-base font-semibold">Registrar faltas injustificadas</h2>
+            </div>
+            <div className="px-5 py-4 text-sm text-gray-600 space-y-1.5">
+              <p>
+                <strong className="text-gray-900">{formatName(registrando.linha.nome)}</strong> —{' '}
+                <strong>{registrando.datas.length}</strong> falta(s) que estão só no RHiD:
+              </p>
+              <p className="text-[12px] text-gray-800">{registrando.datas.map(dataCurta).join(', ')}</p>
+              <p className="text-[12px] text-gray-500">
+                Ficam lançadas na ficha do colaborador (aba Férias) como injustificadas e entram
+                no fechamento da folha. Dias seguidos viram um lançamento só.
+              </p>
+              {erro && <p className="text-[12px] text-red-700">{erro}</p>}
+            </div>
+            <div className="flex justify-end gap-2 px-5 py-3 border-t bg-gray-50 rounded-b-2xl">
+              <Button variant="outline" onClick={() => setRegistrando(null)} disabled={salvando}>Cancelar</Button>
+              <Button onClick={registrarFaltas} disabled={salvando}
+                className="gap-1.5 bg-red-600 hover:bg-red-700 text-white">
+                {salvando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CalendarX className="w-3.5 h-3.5" />}Registrar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Confirmar aprovação */}
       {confirmando && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
@@ -513,14 +650,20 @@ export function FaltasClient({
             <div className="px-5 py-4 text-sm text-gray-600 space-y-1.5">
               <p><strong>{comFalta.length}</strong> colaborador(es) com falta no app — <strong>{diasAppTotal}</strong> dia(s).</p>
               <p>No RHiD: <strong>{rhid.estado === 'ok' ? `${diasRhidTotal} dia(s)` : 'não lido'}</strong>.</p>
-              {rhid.estado === 'ok' && divergentes.length > 0 && (
+              {divergentes.length > 0 && (
                 <p className="text-[12px] text-amber-700">
-                  Ainda há <strong>{divergentes.length}</strong> divergência(s) com o RHiD. Aprovar assim registra as
+                  Ainda há <strong>{divergentes.length}</strong> divergência(s). Aprovar assim registra as
                   faltas como estão no app; o que não bateu fica anotado na aprovação.
                 </p>
               )}
               {rhid.estado === 'erro' && (
                 <p className="text-[12px] text-amber-700">O RHiD não respondeu: a aprovação fica sem a comparação.</p>
+              )}
+              {pendentesManual.length > 0 && (
+                <p className="text-[12px] text-amber-700">
+                  {pendentesManual.length} de cargo de confiança sem as faltas informadas
+                  ({pendentesManual.map(l => formatName(l.nome).split(' ')[0]).join(', ')}).
+                </p>
               )}
               <p className="text-[12px] text-gray-500">
                 Vale para o mês inteiro (todas as empresas). Fica registrado com seu usuário e a data.
@@ -567,11 +710,26 @@ function CelulaRhid({ estado, comparacao }: { estado: EstadoRhid['estado']; comp
   )
 }
 
-function CelulaComparacao({ estado, comparacao }: { estado: EstadoRhid['estado']; comparacao?: Comparacao }) {
-  if (estado === 'carregando') return <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
-  if (estado === 'erro' || !comparacao || comparacao.status === 'sem_rhid') return <span className="text-gray-400">—</span>
+function CelulaComparacao({ estado, comparacao, app }: { estado: EstadoRhid['estado']; comparacao?: Comparacao; app: number }) {
+  if (comparacao?.status === 'manual_pendente') {
+    return <span className="text-[11px] text-amber-700">Informe as faltas</span>
+  }
+  if (comparacao?.origem === 'manual' && comparacao.status === 'diverge') {
+    return (
+      <div className="space-y-0.5">
+        <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-amber-100 text-amber-800">
+          <AlertCircle className="w-3 h-3" />Diverge
+        </span>
+        <span className="block text-[11px] text-amber-800">Manual: {comparacao.manual ?? 0} · App: {app}</span>
+      </div>
+    )
+  }
+  if (estado === 'carregando' && comparacao?.origem !== 'manual' && comparacao?.status !== 'intermitente') {
+    return <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
+  }
+  if (!comparacao || comparacao.status === 'sem_rhid') return <span className="text-gray-400">—</span>
   if (comparacao.status === 'intermitente') {
-    return <span className="text-[11px] text-gray-500" title="Intermitente trabalha quando é convocado: dia sem ponto não é falta.">Não compara (intermitente)</span>
+    return <span className="text-[11px] text-gray-500" title="Intermitente trabalha quando é convocado: não é consultado no RHiD.">—</span>
   }
   if (comparacao.status === 'confere') {
     return (

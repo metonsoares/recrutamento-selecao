@@ -51,7 +51,7 @@ export default async function FaltasPage({
     supabase.from('vacations').select('candidate_id, start_date, end_date')
       .lte('start_date', fim).gte('end_date', competencia),
     // Aprovação das faltas do mês (conferidas contra o RHiD).
-    supabase.from('folha_ciclos').select('aprovado_por, aprovado_em, total_qtd, total_qtd2')
+    supabase.from('folha_ciclos').select('id, aprovado_por, aprovado_em, total_qtd, total_qtd2')
       .eq('tipo', 'faltas').eq('competencia', competencia).maybeSingle(),
   ])
 
@@ -149,6 +149,8 @@ export default async function FaltasPage({
         tipos: reg ? Array.from(reg.kinds) : [],
         datasInjustificadas: Array.from(injustificadas.get(id) ?? []).sort(),
         datasCobertas: Array.from(new Set([...(cobertos.get(id) ?? []), ...posSaida])).sort(),
+        // Cargo de confiança não bate ponto: falta informada à mão, sem RHiD.
+        confianca: af?.cargo_confianca === true || af?.cargo_confianca === 'true',
       }
     })
     .filter(Boolean) as LinhaFalta[]
@@ -159,8 +161,19 @@ export default async function FaltasPage({
     new Map(linhas.filter(l => l.empresa_id).map(l => [l.empresa_id as string, l.empresa ?? '—'])).entries(),
   ).map(([id, nome]) => ({ id, nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
 
+  // Números informados à mão (cargo de confiança) na aprovação do mês.
+  const manualAprovado: Record<string, number> = {}
+  if (ciclo?.id) {
+    const confiancaIds = new Set(linhas.filter(l => l.confianca).map(l => l.candidate_id))
+    const { data: itensAprovados } = await supabase.from('folha_itens')
+      .select('candidate_id, quantidade2').eq('ciclo_id', ciclo.id)
+    for (const i of itensAprovados ?? []) {
+      if (confiancaIds.has(i.candidate_id as string)) manualAprovado[i.candidate_id as string] = Number(i.quantidade2) || 0
+    }
+  }
+
   return (
-    <FaltasClient key={competencia} competencia={competencia} linhas={linhas} empresas={empresasOpcoes}
+    <FaltasClient key={competencia} manualAprovado={manualAprovado} competencia={competencia} linhas={linhas} empresas={empresasOpcoes}
       aprovacao={ciclo ? {
         aprovado_por: (ciclo.aprovado_por as string) ?? null,
         aprovado_em: ciclo.aprovado_em as string,
