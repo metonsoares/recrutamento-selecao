@@ -1,15 +1,17 @@
 'use client'
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import {
   CalendarX, Search, CheckCircle2, ExternalLink, Download, AlertTriangle,
   ChevronLeft, ChevronRight, ChevronDown, FileSpreadsheet, FileText,
+  Loader2, RefreshCw, Check, AlertCircle,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatName, contemBusca } from '@/lib/helpers'
 import { gerarXlsx, baixarArquivo } from '@/lib/xlsx'
 import { gerarPdfTabela } from '@/lib/pdf'
-import { MESES, mesVizinho, rotuloMes } from '@/lib/competencia'
+import { mesVizinho, rotuloMes } from '@/lib/competencia'
 
 export interface LinhaFalta {
   candidate_id: string
@@ -26,18 +28,52 @@ export interface LinhaFalta {
   registros: number
   datas: string[]
   tipos: string[]
+  /** Cada dia de falta injustificada no mês (a falta de 2 dias vira 2 datas). */
+  datasInjustificadas: string[]
+  /** Dias fora com motivo (afastamento, férias): falta do RHiD ali não é divergência. */
+  datasCobertas: string[]
 }
 
 export interface EmpresaOpcao { id: string; nome: string }
 
-/** Padrão: só quem teve falta no mês. */
-type Situacao = 'com_falta' | 'sem_falta' | 'todos'
+interface Aprovacao {
+  aprovado_por: string | null
+  aprovado_em: string
+  dias: number
+  dias_rhid: number
+}
 
+/** Padrão: só quem teve falta no mês (no app ou no RHiD). */
+type Situacao = 'com_falta' | 'divergente' | 'sem_falta' | 'todos'
 
+type Motivo = 'sem_cpf' | 'nao_encontrado'
+
+interface EstadoRhid {
+  estado: 'carregando' | 'ok' | 'erro'
+  faltas: Record<string, string[]>
+  pendentes: Record<string, Motivo>
+  /** Último dia lido (yyyy-mm-dd); no mês em andamento, ontem. */
+  ate: string | null
+  erro: string
+}
+
+interface Comparacao {
+  status: 'confere' | 'diverge' | 'sem_rhid'
+  rhid: string[]
+  soRhid: string[]
+  soApp: string[]
+  motivo?: Motivo
+}
 
 function dataCurta(iso: string): string {
   const [, m, d] = iso.split('-')
   return `${d}/${m}`
+}
+
+function dataHora(iso: string): string {
+  return new Date(iso).toLocaleString('pt-BR', {
+    timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  })
 }
 
 const TIPO_LABEL: Record<string, string> = {
@@ -45,21 +81,98 @@ const TIPO_LABEL: Record<string, string> = {
   afastamento: 'Afastamento',
 }
 
+const MOTIVO_LABEL: Record<Motivo, string> = {
+  sem_cpf: 'Sem CPF na ficha',
+  nao_encontrado: 'Não está no RHiD',
+}
+
+/** Busca as faltas do mês no RHiD (via API) e devolve o estado pronto. */
+async function lerFaltasRhid(competencia: string, linhas: LinhaFalta[]): Promise<EstadoRhid> {
+  try {
+    const res = await fetch('/api/admin/folha-pagamento/faltas/rhid', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        competencia,
+        colaboradores: linhas.map(l => ({ candidate_id: l.candidate_id, cpf: l.cpf })),
+      }),
+    })
+    const d = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(d.error || 'Não foi possível ler o RHiD.')
+    const fimLido = d.periodo?.fim ? String(d.periodo.fim) : null
+    return {
+      estado: 'ok',
+      faltas: d.faltas ?? {},
+      pendentes: d.pendentes ?? {},
+      ate: fimLido ? `${fimLido.slice(0, 4)}-${fimLido.slice(4, 6)}-${fimLido.slice(6, 8)}` : null,
+      erro: '',
+    }
+  } catch (e) {
+    return { estado: 'erro', faltas: {}, pendentes: {}, ate: null, erro: (e as Error).message }
+  }
+}
+
 export function FaltasClient({
-  competencia, linhas, empresas,
+  competencia, linhas, empresas, aprovacao,
 }: {
   competencia: string
   linhas: LinhaFalta[]
   empresas: EmpresaOpcao[]
+  aprovacao: Aprovacao | null
 }) {
+  const router = useRouter()
   const [busca, setBusca] = useState('')
   const [empresaFiltro, setEmpresaFiltro] = useState('')
   const [situacao, setSituacao] = useState<Situacao>('com_falta')
   const [menuExportar, setMenuExportar] = useState(false)
+  const [rhid, setRhid] = useState<EstadoRhid>({ estado: 'carregando', faltas: {}, pendentes: {}, ate: null, erro: '' })
+  const [confirmando, setConfirmando] = useState(false)
+  const [salvando, setSalvando] = useState(false)
+  const [erro, setErro] = useState('')
+  const [ok, setOk] = useState('')
+
+  // Faltas do RHiD: puxa sozinho ao abrir o mês (leva uns 20 s para todos).
+  // A página remonta esta tela a cada mês (key), então o estado inicial já é
+  // "carregando" e o efeito só busca. `linhas` vem junto com a competência.
+  useEffect(() => {
+    lerFaltasRhid(competencia, linhas).then(setRhid)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [competencia])
+
+  function carregarRhid() {
+    setRhid(r => ({ ...r, estado: 'carregando', erro: '' }))
+    lerFaltasRhid(competencia, linhas).then(setRhid)
+  }
+
+  /** O que o RHiD diz × o que está lançado no app, por colaborador. */
+  const comparacoes = useMemo(() => {
+    const m = new Map<string, Comparacao>()
+    if (rhid.estado !== 'ok') return m
+    for (const l of linhas) {
+      const motivo = rhid.pendentes[l.candidate_id]
+      if (motivo) { m.set(l.candidate_id, { status: 'sem_rhid', rhid: [], soRhid: [], soApp: [], motivo }); continue }
+      const datasRhid = rhid.faltas[l.candidate_id] ?? []
+      const noRhid = new Set(datasRhid)
+      const noApp = new Set(l.datasInjustificadas)
+      const cobertas = new Set(l.datasCobertas)
+      const soRhid = datasRhid.filter(d => !noApp.has(d) && !cobertas.has(d))
+      // No mês em andamento o RHiD só foi lido até ontem: falta lançada para
+      // hoje ou adiante ainda não tem como aparecer lá.
+      const soApp = l.datasInjustificadas.filter(d => !noRhid.has(d) && (!rhid.ate || d <= rhid.ate))
+      m.set(l.candidate_id, {
+        status: soRhid.length || soApp.length ? 'diverge' : 'confere',
+        rhid: datasRhid, soRhid, soApp,
+      })
+    }
+    return m
+  }, [linhas, rhid])
+
+  const faltasRhid = (l: LinhaFalta) => comparacoes.get(l.candidate_id)?.rhid.length ?? 0
+  const diverge = (l: LinhaFalta) => comparacoes.get(l.candidate_id)?.status === 'diverge'
 
   const filtradas = linhas.filter(l => {
-    if (situacao === 'com_falta' && l.dias === 0) return false
-    if (situacao === 'sem_falta' && l.dias > 0) return false
+    if (situacao === 'com_falta' && l.dias === 0 && faltasRhid(l) === 0) return false
+    if (situacao === 'divergente' && !diverge(l)) return false
+    if (situacao === 'sem_falta' && (l.dias > 0 || faltasRhid(l) > 0)) return false
     if (empresaFiltro && l.empresa_id !== empresaFiltro) return false
     const termo = busca.trim()
     if (!termo) return true
@@ -70,14 +183,33 @@ export function FaltasClient({
 
   const comFalta = linhas.filter(l => l.dias > 0)
   const totalDias = filtradas.reduce((s, l) => s + l.dias, 0)
+  const divergentes = linhas.filter(diverge)
   const nomeEmpresa = empresas.find(e => e.id === empresaFiltro)?.nome
   const baseNome = `faltas-${competencia.slice(0, 7)}${nomeEmpresa ? '-' + nomeEmpresa.replace(/[^\w]+/g, '-') : ''}`
 
-  const CABECALHO = ['Colaborador', 'Empresa', 'Cargo', 'Faltas (dias)', 'Registros', 'Datas']
-  const corpo = () => filtradas.map(l => [
-    formatName(l.nome), l.empresa ?? '—', l.cargo ?? '—',
-    l.dias, l.registros, l.datas.map(dataCurta).join(', '),
-  ])
+  /** Texto curto da comparação (exportação e observação da aprovação). */
+  function textoComparacao(l: LinhaFalta): string {
+    const c = comparacoes.get(l.candidate_id)
+    if (!c) return rhid.estado === 'erro' ? 'RHiD indisponível' : '—'
+    if (c.status === 'sem_rhid') return c.motivo ? MOTIVO_LABEL[c.motivo] : '—'
+    if (c.status === 'confere') return 'Confere'
+    const partes: string[] = []
+    if (c.soRhid.length) partes.push(`Só no RHiD: ${c.soRhid.map(dataCurta).join(', ')}`)
+    if (c.soApp.length) partes.push(`Só no app: ${c.soApp.map(dataCurta).join(', ')}`)
+    return partes.join(' · ')
+  }
+
+  const CABECALHO = ['Colaborador', 'Empresa', 'Cargo', 'Faltas (dias)', 'Registros', 'Datas', 'Faltas RHiD', 'Datas RHiD', 'Comparação']
+  const corpo = () => filtradas.map(l => {
+    const c = comparacoes.get(l.candidate_id)
+    return [
+      formatName(l.nome), l.empresa ?? '—', l.cargo ?? '—',
+      l.dias, l.registros, l.datas.map(dataCurta).join(', '),
+      c && c.status !== 'sem_rhid' ? c.rhid.length : '—',
+      c ? c.rhid.map(dataCurta).join(', ') : '',
+      textoComparacao(l),
+    ]
+  })
 
   async function exportarXlsx() {
     setMenuExportar(false)
@@ -92,8 +224,43 @@ export function FaltasClient({
       cabecalho: CABECALHO,
       linhas: corpo(),
       paisagem: true,
+      compacto: true,
     })
     baixarArquivo(blob, `${baseNome}.pdf`)
+  }
+
+  // O mês inteiro (todas as empresas), não só o que está filtrado na tela.
+  const paraAprovar = linhas.filter(l => l.dias > 0 || faltasRhid(l) > 0)
+  const diasRhidTotal = linhas.reduce((s, l) => s + faltasRhid(l), 0)
+  const diasAppTotal = linhas.reduce((s, l) => s + l.dias, 0)
+
+  async function aprovar() {
+    setSalvando(true); setErro(''); setOk('')
+    try {
+      const res = await fetch('/api/admin/folha-pagamento/faltas', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          competencia,
+          itens: paraAprovar.map(l => ({
+            candidate_id: l.candidate_id, nome: l.nome, cargo: l.cargo,
+            empresa_id: l.empresa_id, empresa_nome: l.empresa,
+            dias: l.dias, rhid: faltasRhid(l),
+            observacao: [
+              l.datas.length ? `App: ${l.datas.map(dataCurta).join(', ')}` : '',
+              faltasRhid(l) ? `RHiD: ${(comparacoes.get(l.candidate_id)?.rhid ?? []).map(dataCurta).join(', ')}` : '',
+              diverge(l) ? textoComparacao(l) : '',
+            ].filter(Boolean).join(' | '),
+          })),
+        }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Erro ao aprovar.')
+      setOk(`Faltas de ${rotuloMes(competencia).toLowerCase()} aprovadas — ${d.dias} dia(s) de ${d.colaboradores} colaborador(es).`)
+      setConfirmando(false)
+      router.refresh()
+    } catch (e) {
+      setErro((e as Error).message)
+    } finally { setSalvando(false) }
   }
 
   return (
@@ -148,7 +315,62 @@ export function FaltasClient({
             </>
           )}
         </div>
+        <Button onClick={() => { setErro(''); setConfirmando(true) }}
+          disabled={rhid.estado === 'carregando'}
+          title={rhid.estado === 'carregando' ? 'Aguarde a leitura do RHiD' : undefined}
+          className="gap-1.5">
+          <Check className="w-3.5 h-3.5" />{aprovacao ? 'Reaprovar' : 'Aprovar'} faltas
+        </Button>
       </div>
+
+      {aprovacao && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 flex items-center gap-2 flex-wrap">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <p className="text-[13px] text-emerald-900 flex-1">
+            Faltas do mês <strong>aprovadas</strong> — {aprovacao.dias} dia(s) no app, {aprovacao.dias_rhid} no RHiD
+            {aprovacao.aprovado_por ? ` · por ${aprovacao.aprovado_por}` : ''} em {dataHora(aprovacao.aprovado_em)}.
+            Reaprovar substitui a aprovação.
+          </p>
+        </div>
+      )}
+      {ok && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[13px] text-emerald-900 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />{ok}
+        </div>
+      )}
+      {erro && !confirmando && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-[13px] text-red-800 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />{erro}
+        </div>
+      )}
+
+      {/* Situação da leitura do RHiD */}
+      {rhid.estado === 'carregando' && (
+        <div className="rounded-xl border bg-white p-3 text-[13px] text-gray-600 flex items-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin text-primary shrink-0" />
+          Lendo as faltas no RHiD… pode levar uns 20 segundos.
+        </div>
+      )}
+      {rhid.estado === 'erro' && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-900 flex items-center gap-2 flex-wrap">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span className="flex-1">RHiD: {rhid.erro}</span>
+          <Button variant="outline" size="sm" onClick={carregarRhid} className="gap-1.5">
+            <RefreshCw className="w-3.5 h-3.5" />Tentar de novo
+          </Button>
+        </div>
+      )}
+      {rhid.estado === 'ok' && (
+        <div className="flex items-center gap-2 text-[12px] text-muted-foreground flex-wrap">
+          <span>
+            RHiD lido{rhid.ate ? ` até ${dataCurta(rhid.ate)}` : ''}.
+            {Object.keys(rhid.pendentes).length > 0 && ` ${Object.keys(rhid.pendentes).length} colaborador(es) sem cadastro no RHiD.`}
+          </span>
+          <button onClick={carregarRhid} className="inline-flex items-center gap-1 text-primary font-medium hover:underline">
+            <RefreshCw className="w-3 h-3" />Ler de novo
+          </button>
+        </div>
+      )}
 
       {/* Filtros */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -165,17 +387,21 @@ export function FaltasClient({
         </select>
         <select value={situacao} onChange={e => setSituacao(e.target.value as Situacao)}
           className="h-9 w-full border border-gray-300 rounded-md px-2.5 text-sm bg-white">
-          <option value="com_falta">Só quem teve falta</option>
+          <option value="com_falta">Só quem teve falta (app ou RHiD)</option>
+          <option value="divergente">Só divergências com o RHiD</option>
           <option value="sem_falta">Só quem não teve falta</option>
           <option value="todos">Todos os colaboradores</option>
         </select>
       </div>
 
       {/* Resumo */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <Cartao titulo="Listados" valor={String(filtradas.length)} cor="text-gray-900" />
         <Cartao titulo="Com falta no mês" valor={String(comFalta.length)} cor="text-red-600" />
         <Cartao titulo="Dias de falta" valor={String(totalDias)} cor="text-amber-600" />
+        <Cartao titulo="Divergências RHiD"
+          valor={rhid.estado === 'ok' ? String(divergentes.length) : '…'}
+          cor={divergentes.length > 0 ? 'text-amber-600' : 'text-emerald-600'} />
       </div>
 
       {/* Lista */}
@@ -185,71 +411,176 @@ export function FaltasClient({
             <thead className="bg-gray-50 border-b">
               <tr className="text-left text-[11px] uppercase tracking-wide text-muted-foreground">
                 <th className="px-4 py-2.5 font-semibold">Colaborador</th>
-                <th className="px-4 py-2.5 font-semibold">Empresa</th>
+                <th className="px-4 py-2.5 font-semibold hidden md:table-cell">Empresa</th>
                 <th className="px-4 py-2.5 font-semibold">Situação</th>
-                <th className="px-4 py-2.5 font-semibold hidden lg:table-cell">Datas</th>
+                <th className="px-4 py-2.5 font-semibold">Falta RHiD</th>
+                <th className="px-4 py-2.5 font-semibold">Comparação</th>
+                <th className="px-4 py-2.5 font-semibold hidden xl:table-cell">Datas</th>
                 <th className="px-4 py-2.5" />
               </tr>
             </thead>
             <tbody className="divide-y">
-              {filtradas.map(l => (
-                <tr key={l.candidate_id} className={`hover:bg-gray-50 ${l.dias > 0 ? 'bg-red-50/30' : ''}`}>
-                  <td className="px-4 py-2.5 whitespace-nowrap">
-                    <span className="font-medium text-gray-900">{formatName(l.nome)}</span>
-                    {l.vinculo === 'intermitente' && (
-                      <span className="ml-2 text-[9px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 bg-sky-100 text-sky-700 align-middle">
-                        Intermitente
-                      </span>
-                    )}
-                    {l.desligado && (
-                      <span title="Desligado — aparece por ter falta lançada neste mês"
-                        className="ml-2 text-[9px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 bg-gray-200 text-gray-600 align-middle">
-                        Desligado
-                      </span>
-                    )}
-                    {l.cargo && <span className="block text-[11px] text-muted-foreground">{l.cargo}</span>}
-                  </td>
-                  <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{l.empresa ?? '—'}</td>
-                  <td className="px-4 py-2.5 whitespace-nowrap">
-                    {l.dias > 0 ? (
-                      <>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-red-100 text-red-700">
-                          <AlertTriangle className="w-3 h-3" />
-                          {l.dias} falta{l.dias !== 1 ? 's' : ''}
+              {filtradas.map(l => {
+                const c = comparacoes.get(l.candidate_id)
+                return (
+                  <tr key={l.candidate_id}
+                    className={`hover:bg-gray-50 ${c?.status === 'diverge' ? 'bg-amber-50/40' : l.dias > 0 ? 'bg-red-50/30' : ''}`}>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <span className="font-medium text-gray-900">{formatName(l.nome)}</span>
+                      {l.vinculo === 'intermitente' && (
+                        <span className="ml-2 text-[9px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 bg-sky-100 text-sky-700 align-middle">
+                          Intermitente
                         </span>
-                        <span className="block text-[11px] text-muted-foreground mt-0.5">
-                          {l.registros} registro{l.registros !== 1 ? 's' : ''}
-                          {l.tipos.length > 0 && ` · ${l.tipos.map(t => TIPO_LABEL[t] ?? t).join(', ')}`}
+                      )}
+                      {l.desligado && (
+                        <span title="Desligado — aparece por ter falta lançada neste mês"
+                          className="ml-2 text-[9px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 bg-gray-200 text-gray-600 align-middle">
+                          Desligado
                         </span>
-                      </>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-emerald-100 text-emerald-700">
-                        <CheckCircle2 className="w-3 h-3" />Sem falta
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-2.5 text-gray-600 hidden lg:table-cell">
-                    {l.datas.length > 0 ? l.datas.map(dataCurta).join(', ') : '—'}
-                  </td>
-                  <td className="px-4 py-2.5 text-right">
-                    <Link href={`/admin/candidatos/${l.candidate_id}?tab=ferias`}
-                      className="inline-flex items-center gap-1 text-[12px] font-medium text-primary hover:underline whitespace-nowrap">
-                      Ficha<ExternalLink className="w-3 h-3" />
-                    </Link>
-                  </td>
-                </tr>
-              ))}
+                      )}
+                      {l.cargo && <span className="block text-[11px] text-muted-foreground">{l.cargo}</span>}
+                      <span className="block md:hidden text-[11px] text-muted-foreground">{l.empresa ?? '—'}</span>
+                    </td>
+                    <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap hidden md:table-cell">{l.empresa ?? '—'}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      {l.dias > 0 ? (
+                        <>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-red-100 text-red-700">
+                            <AlertTriangle className="w-3 h-3" />
+                            {l.dias} falta{l.dias !== 1 ? 's' : ''}
+                          </span>
+                          <span className="block text-[11px] text-muted-foreground mt-0.5">
+                            {l.registros} registro{l.registros !== 1 ? 's' : ''}
+                            {l.tipos.length > 0 && ` · ${l.tipos.map(t => TIPO_LABEL[t] ?? t).join(', ')}`}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-emerald-100 text-emerald-700">
+                          <CheckCircle2 className="w-3 h-3" />Sem falta
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <CelulaRhid estado={rhid.estado} comparacao={c} />
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <CelulaComparacao estado={rhid.estado} comparacao={c} />
+                    </td>
+                    <td className="px-4 py-2.5 text-gray-600 hidden xl:table-cell">
+                      {l.datas.length > 0 ? l.datas.map(dataCurta).join(', ') : '—'}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <Link href={`/admin/candidatos/${l.candidate_id}?tab=ferias`}
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-primary hover:underline whitespace-nowrap">
+                        Ficha<ExternalLink className="w-3 h-3" />
+                      </Link>
+                    </td>
+                  </tr>
+                )
+              })}
               {filtradas.length === 0 && (
-                <tr><td colSpan={5} className="px-4 py-10 text-center text-muted-foreground">
+                <tr><td colSpan={7} className="px-4 py-10 text-center text-muted-foreground">
                   {situacao === 'com_falta'
                     ? `Nenhuma falta registrada em ${rotuloMes(competencia).toLowerCase()}.`
-                    : 'Nenhum colaborador encontrado.'}
+                    : situacao === 'divergente'
+                      ? (rhid.estado === 'ok' ? 'Nenhuma divergência com o RHiD.' : 'Aguardando a leitura do RHiD.')
+                      : 'Nenhum colaborador encontrado.'}
                 </td></tr>
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Confirmar aprovação */}
+      {confirmando && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          onClick={() => !salvando && setConfirmando(false)}>
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-2.5 px-5 py-4 border-b">
+              <div className="w-9 h-9 rounded-full bg-emerald-50 flex items-center justify-center shrink-0">
+                <Check className="w-4 h-4 text-emerald-600" />
+              </div>
+              <h2 className="text-base font-semibold">Aprovar faltas de {rotuloMes(competencia).toLowerCase()}</h2>
+            </div>
+            <div className="px-5 py-4 text-sm text-gray-600 space-y-1.5">
+              <p><strong>{comFalta.length}</strong> colaborador(es) com falta no app — <strong>{diasAppTotal}</strong> dia(s).</p>
+              <p>No RHiD: <strong>{rhid.estado === 'ok' ? `${diasRhidTotal} dia(s)` : 'não lido'}</strong>.</p>
+              {rhid.estado === 'ok' && divergentes.length > 0 && (
+                <p className="text-[12px] text-amber-700">
+                  Ainda há <strong>{divergentes.length}</strong> divergência(s) com o RHiD. Aprovar assim registra as
+                  faltas como estão no app; o que não bateu fica anotado na aprovação.
+                </p>
+              )}
+              {rhid.estado === 'erro' && (
+                <p className="text-[12px] text-amber-700">O RHiD não respondeu: a aprovação fica sem a comparação.</p>
+              )}
+              <p className="text-[12px] text-gray-500">
+                Vale para o mês inteiro (todas as empresas). Fica registrado com seu usuário e a data.
+                {aprovacao ? ' Reaprovar substitui a aprovação anterior.' : ''}
+              </p>
+              {erro && <p className="text-[12px] text-red-700">{erro}</p>}
+            </div>
+            <div className="flex justify-end gap-2 px-5 py-3 border-t bg-gray-50 rounded-b-2xl">
+              <Button variant="outline" onClick={() => setConfirmando(false)} disabled={salvando}>Cancelar</Button>
+              <Button onClick={aprovar} disabled={salvando} className="gap-1.5">
+                {salvando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}Aprovar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function CelulaRhid({ estado, comparacao }: { estado: EstadoRhid['estado']; comparacao?: Comparacao }) {
+  if (estado === 'carregando') return <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
+  if (estado === 'erro' || !comparacao) return <span className="text-gray-400">—</span>
+  if (comparacao.status === 'sem_rhid') {
+    return <span className="text-[11px] text-gray-500">{comparacao.motivo ? MOTIVO_LABEL[comparacao.motivo] : '—'}</span>
+  }
+  const n = comparacao.rhid.length
+  if (n === 0) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-emerald-100 text-emerald-700">
+        <CheckCircle2 className="w-3 h-3" />Sem falta
+      </span>
+    )
+  }
+  return (
+    <>
+      <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-red-100 text-red-700">
+        <AlertTriangle className="w-3 h-3" />{n} falta{n !== 1 ? 's' : ''}
+      </span>
+      <span className="block text-[11px] text-muted-foreground mt-0.5 whitespace-normal">
+        {comparacao.rhid.map(dataCurta).join(', ')}
+      </span>
+    </>
+  )
+}
+
+function CelulaComparacao({ estado, comparacao }: { estado: EstadoRhid['estado']; comparacao?: Comparacao }) {
+  if (estado === 'carregando') return <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
+  if (estado === 'erro' || !comparacao || comparacao.status === 'sem_rhid') return <span className="text-gray-400">—</span>
+  if (comparacao.status === 'confere') {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-emerald-100 text-emerald-700">
+        <Check className="w-3 h-3" />Confere
+      </span>
+    )
+  }
+  return (
+    <div className="space-y-0.5">
+      <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide rounded-full px-2 py-0.5 bg-amber-100 text-amber-800">
+        <AlertCircle className="w-3 h-3" />Diverge
+      </span>
+      {comparacao.soRhid.length > 0 && (
+        <span className="block text-[11px] text-amber-800">Só no RHiD: {comparacao.soRhid.map(dataCurta).join(', ')}</span>
+      )}
+      {comparacao.soApp.length > 0 && (
+        <span className="block text-[11px] text-amber-800">Só no app: {comparacao.soApp.map(dataCurta).join(', ')}</span>
+      )}
     </div>
   )
 }

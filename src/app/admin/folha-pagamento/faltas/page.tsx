@@ -2,6 +2,7 @@ import { requireAnyRole } from '@/lib/auth-guard'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { mesPadraoFolha } from '@/lib/competencia'
 import { fichaDaCompetencia } from '@/lib/ficha-competencia'
+import { somarDias } from '@/lib/aviso-previo'
 import { FaltasClient, LinhaFalta, EmpresaOpcao } from './faltas-client'
 
 export const dynamic = 'force-dynamic'
@@ -30,7 +31,7 @@ export default async function FaltasPage({
 
   // Consultas simples e cruzamento em memória (embeds !inner do PostgREST já
   // falharam silenciosamente neste projeto).
-  const [{ data: apps }, { data: empresas }, { data: faltas }] = await Promise.all([
+  const [{ data: apps }, { data: empresas }, { data: faltas }, { data: afastamentos }, { data: ferias }, { data: ciclo }] = await Promise.all([
     supabase.from('applications')
       // Desligado também entra: a falta dele continua existindo no mês em que
       // ainda trabalhava, e sumir da tela ao desligar escondia o lançamento de
@@ -40,10 +41,51 @@ export default async function FaltasPage({
       .eq('is_latest', true),
     supabase.from('companies').select('id, apelido, razao_social'),
     supabase.from('absences')
-      .select('candidate_id, absence_date, days, kind, comment')
+      .select('candidate_id, absence_date, days, kind, comment, em_aberto')
       .gte('absence_date', competencia).lte('absence_date', fim)
       .order('absence_date'),
+    // Afastamento que começou antes e ainda alcança o mês, e férias: nesses
+    // dias o RHiD pode marcar falta sem que seja divergência.
+    supabase.from('absences').select('candidate_id, absence_date, days, em_aberto')
+      .eq('kind', 'afastamento').lt('absence_date', competencia),
+    supabase.from('vacations').select('candidate_id, start_date, end_date')
+      .lte('start_date', fim).gte('end_date', competencia),
+    // Aprovação das faltas do mês (conferidas contra o RHiD).
+    supabase.from('folha_ciclos').select('aprovado_por, aprovado_em, total_qtd, total_qtd2')
+      .eq('tipo', 'faltas').eq('competencia', competencia).maybeSingle(),
   ])
+
+  /** Datas de um intervalo, recortadas ao mês. */
+  const diasEntre = (ini: string, ult: string): string[] => {
+    const out: string[] = []
+    let d = ini < competencia ? competencia : ini
+    const ate = ult > fim ? fim : ult
+    for (let i = 0; d <= ate && i < 31; i++, d = somarDias(d, 1)) out.push(d)
+    return out
+  }
+  // Dias de falta injustificada (o que o RHiD deve mostrar) e dias em que a
+  // pessoa estava fora com motivo (o RHiD pode marcar falta sem divergir).
+  const injustificadas = new Map<string, Set<string>>()
+  const cobertos = new Map<string, Set<string>>()
+  const marcar = (mapa: Map<string, Set<string>>, id: string, datas: string[]) => {
+    const set = mapa.get(id) ?? new Set<string>()
+    datas.forEach(d => set.add(d))
+    mapa.set(id, set)
+  }
+  for (const f of faltas ?? []) {
+    const ini = f.absence_date as string
+    const afastamento = (f.kind as string) === 'afastamento'
+    const ult = afastamento && f.em_aberto ? fim : somarDias(ini, Math.max(1, Number(f.days) || 1) - 1)
+    marcar(afastamento ? cobertos : injustificadas, f.candidate_id as string, diasEntre(ini, ult))
+  }
+  for (const a of afastamentos ?? []) {
+    const ini = a.absence_date as string
+    const ult = a.em_aberto ? fim : somarDias(ini, Math.max(1, Number(a.days) || 1) - 1)
+    if (ult >= competencia) marcar(cobertos, a.candidate_id as string, diasEntre(ini, ult))
+  }
+  for (const v of ferias ?? []) {
+    marcar(cobertos, v.candidate_id as string, diasEntre(v.start_date as string, v.end_date as string))
+  }
 
   const appsList = apps ?? []
   const candIds = appsList.map(a => a.candidate_id as string).filter(Boolean)
@@ -83,10 +125,13 @@ export default async function FaltasPage({
       // Quem já foi desligado só aparece no mês em que tem falta lançada (ou
       // se o desligamento é posterior à competência): a lista é de quem está
       // na folha do mês, não um arquivo de ex-colaboradores.
+      // Depois da saída o RHiD pode acusar falta: não é divergência.
+      let posSaida: string[] = []
       if (a.status === 'desligado') {
         const saida = String((a.termination_data as { date?: string } | null)?.date ?? '')
         const aindaNoMes = /^\d{4}-\d{2}-\d{2}$/.test(saida) && saida >= competencia
         if (!reg && !aindaNoMes) return null
+        if (aindaNoMes && saida < fim) posSaida = diasEntre(somarDias(saida, 1), fim)
       }
 
       return {
@@ -102,6 +147,8 @@ export default async function FaltasPage({
         registros: reg?.registros ?? 0,
         datas: reg?.datas ?? [],
         tipos: reg ? Array.from(reg.kinds) : [],
+        datasInjustificadas: Array.from(injustificadas.get(id) ?? []).sort(),
+        datasCobertas: Array.from(new Set([...(cobertos.get(id) ?? []), ...posSaida])).sort(),
       }
     })
     .filter(Boolean) as LinhaFalta[]
@@ -112,5 +159,13 @@ export default async function FaltasPage({
     new Map(linhas.filter(l => l.empresa_id).map(l => [l.empresa_id as string, l.empresa ?? '—'])).entries(),
   ).map(([id, nome]) => ({ id, nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
 
-  return <FaltasClient competencia={competencia} linhas={linhas} empresas={empresasOpcoes} />
+  return (
+    <FaltasClient key={competencia} competencia={competencia} linhas={linhas} empresas={empresasOpcoes}
+      aprovacao={ciclo ? {
+        aprovado_por: (ciclo.aprovado_por as string) ?? null,
+        aprovado_em: ciclo.aprovado_em as string,
+        dias: Number(ciclo.total_qtd) || 0,
+        dias_rhid: Number(ciclo.total_qtd2) || 0,
+      } : null} />
+  )
 }

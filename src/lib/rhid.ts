@@ -139,7 +139,14 @@ export async function listarPessoas(s: SessaoRhid): Promise<PessoaRhid[]> {
     .filter(p => Number.isFinite(p.id) && p.cpf.length === 11)
 }
 
-interface LinhaApuracao { idPerson?: number; diasTrabalhados?: number | string }
+interface LinhaApuracao {
+  idPerson?: number
+  diasTrabalhados?: number | string
+  /** Dia com jornada prevista e nenhuma marcação (já sem os dias justificados/abonados). */
+  faltaDiaInteiro?: boolean
+  date?: string
+  dateTimeStr?: string
+}
 
 /**
  * Soma os dias trabalhados de cada pessoa no período, direto da apuração de ponto.
@@ -150,7 +157,39 @@ export async function diasTrabalhados(
 ): Promise<Map<number, number>> {
   const total = new Map<number, number>()
   ids.forEach(id => total.set(id, 0))
+  await percorrerApuracao(s, ids, ini, fim, (id, l) => {
+    total.set(id, (total.get(id) ?? 0) + (Number(l.diasTrabalhados) || 0))
+  })
+  return total
+}
 
+/**
+ * Dias de FALTA de cada pessoa no período (`faltaDiaInteiro` da apuração —
+ * o mesmo número que o RHiD mostra na coluna de faltas). Devolve
+ * idPerson -> datas yyyy-mm-dd, em ordem.
+ */
+export async function faltasPorDia(
+  s: SessaoRhid, ids: number[], ini: string, fim: string,
+): Promise<Map<number, string[]>> {
+  const datas = new Map<number, string[]>()
+  ids.forEach(id => datas.set(id, []))
+  await percorrerApuracao(s, ids, ini, fim, (id, l) => {
+    if (l.faltaDiaInteiro !== true) return
+    const m = String(l.dateTimeStr ?? l.date ?? '').match(/(\d{4})-?(\d{2})-?(\d{2})/)
+    if (!m) return
+    const lista = datas.get(id) ?? []
+    lista.push(`${m[1]}-${m[2]}-${m[3]}`)
+    datas.set(id, lista)
+  })
+  for (const lista of datas.values()) lista.sort()
+  return datas
+}
+
+/** Lê a apuração em lotes (o RHiD devolve no máximo 50 pessoas por chamada). */
+async function percorrerApuracao(
+  s: SessaoRhid, ids: number[], ini: string, fim: string,
+  cada: (idPerson: number, linha: LinhaApuracao) => void,
+): Promise<void> {
   for (let i = 0; i < ids.length; i += LOTE_PESSOAS) {
     const lote = ids.slice(i, i + LOTE_PESSOAS)
     const res = await comTimeout(`${RHID_BASE}/report.svc/apuracao_ponto_salva_tabela`, {
@@ -168,11 +207,9 @@ export async function diasTrabalhados(
     for (const l of linhas as LinhaApuracao[]) {
       const id = Number(l.idPerson)
       if (!Number.isFinite(id)) continue
-      total.set(id, (total.get(id) ?? 0) + (Number(l.diasTrabalhados) || 0))
+      cada(id, l)
     }
   }
-
-  return total
 }
 
 /**
