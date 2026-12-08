@@ -226,7 +226,9 @@ export function FaltasClient({
   const diverge = (l: LinhaFalta) => comparacoes.get(l.candidate_id)?.status === 'diverge'
 
   const filtradas = linhas.filter(l => {
-    if (situacao === 'com_falta' && l.dias === 0 && faltasRhid(l) === 0) return false
+    // Cargo de confiança sem o número informado aparece sempre: é onde se preenche.
+    const aPreencher = comparacoes.get(l.candidate_id)?.status === 'manual_pendente'
+    if (situacao === 'com_falta' && l.dias === 0 && faltasRhid(l) === 0 && !aPreencher) return false
     if (situacao === 'divergente' && !diverge(l)) return false
     if (situacao === 'sem_falta' && (l.dias > 0 || faltasRhid(l) > 0)) return false
     if (empresaFiltro && l.empresa_id !== empresaFiltro) return false
