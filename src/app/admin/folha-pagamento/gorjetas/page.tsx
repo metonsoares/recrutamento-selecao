@@ -62,7 +62,7 @@ export default async function GorjetasPage({
   // PostgREST já falharam silenciosamente neste projeto).
   const [{ data: todosCiclos }, { data: todosItens }] = await Promise.all([
     supabase.from('gorjeta_ciclos').select('id, competencia'),
-    supabase.from('gorjeta_itens').select('ciclo_id, candidate_id, valor'),
+    supabase.from('gorjeta_itens').select('ciclo_id, candidate_id, valor, peso, dias, fator'),
   ])
   const competenciaPorCiclo = new Map((todosCiclos ?? []).map(c => [c.id as string, c.competencia as string]))
 
@@ -154,6 +154,15 @@ export default async function GorjetasPage({
           (todosItens ?? [])
             .filter(i => i.ciclo_id === ciclo.id)
             .map(i => [i.candidate_id as string, Number(i.valor)]),
+        ),
+        // Peso, dias e fator com que cada valor foi aprovado: a exportação do
+        // mês fechado sai com eles, para a conta bater com o valor da linha.
+        fatores: Object.fromEntries(
+          (todosItens ?? [])
+            .filter(i => i.ciclo_id === ciclo.id)
+            .map(i => [i.candidate_id as string, {
+              peso: Number(i.peso), dias: Number(i.dias), fator: Number(i.fator),
+            }]),
         ),
       } : null}
     />

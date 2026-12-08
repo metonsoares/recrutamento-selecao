@@ -36,6 +36,13 @@ interface CicloAprovado {
   descontos: number
   /** candidate_id → valor aprovado. */
   valores: Record<string, number>
+  /** candidate_id → peso, dias e fator com que o valor foi aprovado. */
+  fatores: Record<string, { peso: number; dias: number; fator: number }>
+}
+
+/** 0.7 → "0,7"; até 2 casas, sem zeros sobrando. */
+function numeroBr(n: number, casas = 2): string {
+  return n.toLocaleString('pt-BR', { maximumFractionDigits: casas })
 }
 
 /** 46903.07 → "46.903,07" (o mesmo formato que o campo aceita de volta). */
@@ -230,12 +237,26 @@ export function GorjetasClient({
     } finally { setProcessando(false) }
   }
 
-  const CABECALHO = ['Funcionário', 'Empresa', 'Valor']
+  // Cargo, peso, dias e fator na exportação: pedido do dono em 08/12/2026,
+  // para conferir no papel a conta que gerou o valor de cada um.
+  const CABECALHO = ['Funcionário', 'Cargo', 'Empresa', 'Peso', 'Dias', 'Fator', 'Valor']
   function itensExport() {
     const aprovados = historico.filter(h => h.competencia === competencia)
     const porCand = new Map(aprovados.map(h => [h.candidate_id, h.valor]))
     return filtradas
-      .map(l => ({ nome: l.nome, empresa: l.empresa, valor: porCand.get(l.candidate_id) ?? valorDe(l) }))
+      .map(l => {
+        const valorAprovado = porCand.get(l.candidate_id)
+        // Linha aprovada sai com o peso/dias/fator DA APROVAÇÃO — o peso de
+        // hoje pode ter mudado e a conta não bateria com o valor pago.
+        const aprovado = valorAprovado !== undefined ? cicloAprovado?.fatores[l.candidate_id] : undefined
+        return {
+          nome: l.nome, cargo: l.cargo, empresa: l.empresa,
+          peso: aprovado?.peso ?? pesoDe(l),
+          dias: aprovado?.dias ?? diasDe(l),
+          fator: Math.round((aprovado?.fator ?? fatorDe(l)) * 100) / 100,
+          valor: valorAprovado ?? valorDe(l),
+        }
+      })
       .filter(i => i.valor > 0)
   }
 
@@ -243,8 +264,13 @@ export function GorjetasClient({
     setMenuExportar(false)
     const itens = itensExport()
     const total = itens.reduce((s, i) => s + i.valor, 0)
+    const somaFator = Math.round(itens.reduce((s, i) => s + i.fator, 0) * 100) / 100
     baixarArquivo(
-      await gerarXlsx([CABECALHO, ...itens.map(i => [formatName(i.nome), i.empresa ?? '—', i.valor]), ['TOTAL', '', total]], 'Gorjetas'),
+      await gerarXlsx([
+        CABECALHO,
+        ...itens.map(i => [formatName(i.nome), i.cargo ?? '—', i.empresa ?? '—', i.peso, i.dias, i.fator, i.valor]),
+        ['TOTAL', '', '', '', '', somaFator, Math.round(total * 100) / 100],
+      ], 'Gorjetas'),
       `${baseNome}.xlsx`,
     )
   }
@@ -253,11 +279,20 @@ export function GorjetasClient({
     setMenuExportar(false)
     const itens = itensExport()
     const total = itens.reduce((s, i) => s + i.valor, 0)
+    const somaFator = itens.reduce((s, i) => s + i.fator, 0)
     const blob = await gerarPdfTabela({
       titulo: 'Gorjetas',
       subtitulo: `${maiuscula(rotuloMes(competencia))} · ${nomeEmpresa ?? 'Todas as empresas'} · ${itens.length} colaboradores · Total ${brl(total)}`,
       cabecalho: CABECALHO,
-      linhas: [...itens.map(i => [formatName(i.nome), i.empresa ?? '—', brl(i.valor)]), ['TOTAL', '', brl(total)]],
+      linhas: [
+        ...itens.map(i => [
+          formatName(i.nome), i.cargo ?? '—', i.empresa ?? '—',
+          numeroBr(i.peso), String(i.dias), numeroBr(i.fator), brl(i.valor),
+        ]),
+        ['TOTAL', '', '', '', '', numeroBr(somaFator), brl(total)],
+      ],
+      paisagem: true,
+      alinhamentos: ['left', 'left', 'left', 'right', 'right', 'right', 'right'],
     })
     baixarArquivo(blob, `${baseNome}.pdf`)
   }
