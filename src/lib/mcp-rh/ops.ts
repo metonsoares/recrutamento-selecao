@@ -288,6 +288,7 @@ const NOMES_COMPANY_DOCS: Record<string, string> = {
   acrm_geral: 'acordo_geral',
   ficha_registro: 'ficha_registro',
   regulamento_interno: 'regulamento_interno',
+  termo_portal_bdt: 'termo_portal_bdt',
   __recibos: 'recibos',
   __desligamento: 'desligamento',
 }

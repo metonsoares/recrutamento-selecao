@@ -54,6 +54,10 @@ export const DOCS_EMPRESA: DocEmpresaDef[] = [
   { key: 'regulamento_interno', label: 'Regulamento interno',                            multiple: false, na: false, semFreelancer: true },
   { key: 'banco_horas',         label: 'Acordo individual de banco de horas',            multiple: true,  na: true, semFreelancer: true },
   { key: 'cessao_imagem',       label: 'Termo de cessão de imagem',                      multiple: true,  na: false },
+  // Pedido do dono em 08/12/2026. "Não aplicável" para quem não usa o Portal;
+  // vale também para freelancer. Fora da contagem de pendências da lista
+  // (doc-pendency) até o dono decidir que é obrigatório para todos.
+  { key: 'termo_portal_bdt',    label: 'Termo Individual de acesso ao Portal BDT',       multiple: true,  na: true  },
   { key: 'vale_transporte',     label: 'Termo declaração vale transporte',               multiple: true,  na: true, semFreelancer: true },
   { key: 'uniformes_epis',      label: 'Termo entrega de uniformes/EPIs',                multiple: true,  na: false, max: 10, semFreelancer: true },
   { key: 'acrm_geral',          label: 'Termo entrega geral',                           multiple: true,  na: true,  max: 10 },
