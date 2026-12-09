@@ -64,6 +64,32 @@ const nextConfig: NextConfig = {
       },
     ]
   },
+
+  /**
+   * Cabeçalhos de proteção em todas as respostas (pedido do dono, 09/12/2026).
+   * - Ninguém de fora abre o Recrutamento dentro de um quadro (clickjacking):
+   *   nenhum site da casa embute estas páginas — conferido antes de ligar.
+   * - O navegador não "adivinha" o tipo de arquivo (nosniff).
+   * - Plugins (<object>/<embed>) e troca do endereço-base ficam proibidos.
+   * - Câmera, microfone, localização e pagamento ficam desligados: o app não
+   *   usa nenhum deles.
+   * A restrição de origem dos scripts (script-src) fica para depois: o Next
+   * injeta scripts inline e exigiria nonce por requisição no proxy.
+   */
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'self'; object-src 'none'; base-uri 'self'" },
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=()' },
+        ],
+      },
+    ]
+  },
 };
 
 export default nextConfig;
