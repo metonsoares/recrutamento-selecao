@@ -16,6 +16,7 @@ const PORTAL_PUBLISHABLE_KEY =
   process.env.PORTAL_SUPABASE_KEY || 'sb_publishable_5WNUgNJi51Rx3kZIQRtVfA_hVRf1tC9'
 
 type AcaoBridge = 'perfil' | 'online' | 'beat' | 'avarias' | 'avarias_itens' | 'atualizacoes'
+  | 'destinatarios_rh'
 
 /**
  * Chama a Edge Function `recrutamento-bridge` do Portal.

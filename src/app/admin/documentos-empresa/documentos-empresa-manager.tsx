@@ -2,13 +2,14 @@
 import { useState, useRef, useMemo } from 'react'
 import {
   FolderArchive, Plus, Trash2, Loader2, X, Upload, FileText, FileDown,
-  CheckCircle2, AlertCircle, Download, Search, Building2, ChevronDown, Clock, ShieldAlert, Pencil,
+  CheckCircle2, AlertCircle, Download, Search, Building2, ChevronDown, Clock, ShieldAlert, Pencil, ExternalLink, Link2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { formatDate, contemBusca } from '@/lib/helpers'
 import { abrirArquivoAssinado } from '@/lib/abrir-arquivo'
 import { VerArquivo } from '@/components/ver-arquivo'
+import { CATEGORIA_CND, CNDS_PADRAO, chaveDaCnd } from '@/lib/cnd-padrao'
 
 interface CompanyFile {
   id: string
@@ -23,9 +24,15 @@ interface CompanyFile {
   created_at: string
 }
 
-interface Props { files: CompanyFile[]; companyOptions: string[] }
+interface Props {
+  files: CompanyFile[]
+  companyOptions: string[]
+  /** Site de emissão de cada CND padrão, já com as trocas do master. */
+  cndLinks: Record<string, string>
+  podeEditarLinks: boolean
+}
 
-const TIPOS = ['Fiscais', 'Certidões negativas (CND)', 'Laudos', 'Outros']
+const TIPOS = ['Fiscais', CATEGORIA_CND, 'Laudos', 'Outros']
 
 // Validade → { label, tone }
 function validityInfo(f: CompanyFile): { label: string; tone: 'ok' | 'warn' | 'danger' | 'none' } {
@@ -39,7 +46,7 @@ function validityInfo(f: CompanyFile): { label: string; tone: 'ok' | 'warn' | 'd
   return { label: `Válido até ${formatDate(f.expires_at)}`, tone: 'ok' }
 }
 
-export function DocumentosEmpresaManager({ files: initial, companyOptions }: Props) {
+export function DocumentosEmpresaManager({ files: initial, companyOptions, cndLinks, podeEditarLinks }: Props) {
   const [files, setFiles] = useState<CompanyFile[]>(initial)
   const [search, setSearch] = useState('')
   const [empresaFilter, setEmpresaFilter] = useState('all')
@@ -63,9 +70,39 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
   const [error, setError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
 
+  // Links de emissão das CNDs (só o master edita)
+  const [links, setLinks] = useState(cndLinks)
+  const [editandoLinks, setEditandoLinks] = useState<Record<string, string> | null>(null)
+  const [salvandoLinks, setSalvandoLinks] = useState(false)
+  const [erroLinks, setErroLinks] = useState('')
+
   function showToast(type: 'ok' | 'err', msg: string) { setToast({ type, msg }); setTimeout(() => setToast(null), 4000) }
 
   function openModal() { setEditingId(null); setExistingFileName(null); setName(''); setEmpresa(''); setCategory(''); setExpiresAt(''); setNoExpiry(false); setFile(null); setError(''); setModalOpen(true) }
+
+  /** Anexar uma CND padrão que falta: modal já com empresa, nome e tipo. */
+  function anexarCnd(emp: string, nome: string) {
+    openModal(); setEmpresa(emp); setName(nome); setCategory(CATEGORIA_CND)
+  }
+
+  async function salvarLinks() {
+    if (!editandoLinks) return
+    setErroLinks(''); setSalvandoLinks(true)
+    try {
+      const res = await fetch('/api/admin/documentos-empresa/cnd-links', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ links: editandoLinks }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Não foi possível salvar os links.')
+      const novos = { ...links }
+      for (const c of CNDS_PADRAO) novos[c.chave] = (editandoLinks[c.chave] ?? '').trim() || c.urlPadrao
+      setLinks(novos); setEditandoLinks(null)
+      showToast('ok', 'Links das CNDs salvos.')
+    } catch (e) {
+      setErroLinks((e as Error).message)
+    } finally { setSalvandoLinks(false) }
+  }
 
   function openEdit(f: CompanyFile) {
     setEditingId(f.id); setExistingFileName(f.file_name || null)
@@ -118,6 +155,16 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
     showToast('ok', 'Documento removido.')
   }
 
+  /**
+   * CNDs padrão sem documento nesta empresa. Com busca digitada, só as que
+   * combinam com a busca (pelo nome ou pela empresa).
+   */
+  function cndsFaltando(emp: string) {
+    const tem = new Set(files.filter(f => f.empresa === emp && f.category === CATEGORIA_CND).map(f => chaveDaCnd(f.name)))
+    return CNDS_PADRAO.filter(c => !tem.has(c.chave))
+      .filter(c => !search.trim() || contemBusca(`${c.nome} ${CATEGORIA_CND} ${emp}`, search))
+  }
+
   // Filtra
   const filtered = useMemo(() => files
     .filter(f => empresaFilter === 'all' || f.empresa === empresaFilter)
@@ -139,8 +186,19 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
       byCompany[emp][tipo] = byCompany[emp][tipo] || []
       byCompany[emp][tipo].push(f)
     }
+    // As 7 CNDs são padrão de toda empresa: o grupo existe mesmo sem arquivo
+    // nenhum (e empresa sem documento também aparece), para a falta ficar à vista.
+    if (tipoFilter === 'all' || tipoFilter === CATEGORIA_CND) {
+      for (const emp of companyOptions) {
+        if (empresaFilter !== 'all' && emp !== empresaFilter) continue
+        if (cndsFaltando(emp).length === 0) continue
+        byCompany[emp] = byCompany[emp] || {}
+        byCompany[emp][CATEGORIA_CND] = byCompany[emp][CATEGORIA_CND] || []
+      }
+    }
     return byCompany
-  }, [filtered])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtered, companyOptions, empresaFilter, tipoFilter, search, files])
 
   const companyNames = Object.keys(grouped).sort((a, b) => a.localeCompare(b, 'pt-BR'))
 
@@ -169,9 +227,17 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
             <p className="text-sm text-muted-foreground mt-0.5">{files.length} documento{files.length !== 1 ? 's' : ''}</p>
           </div>
         </div>
-        <Button onClick={openModal} className="gap-1.5 shrink-0">
-          <Plus className="w-4 h-4" />Adicionar documento
-        </Button>
+        <div className="flex flex-wrap justify-end gap-2 shrink-0">
+          {podeEditarLinks && (
+            <Button variant="outline" onClick={() => { setErroLinks(''); setEditandoLinks({ ...links }) }} className="gap-1.5"
+              title="Trocar o site que cada botão Solicitar atualização abre">
+              <Link2 className="w-4 h-4" />Links das CNDs
+            </Button>
+          )}
+          <Button onClick={openModal} className="gap-1.5">
+            <Plus className="w-4 h-4" />Adicionar documento
+          </Button>
+        </div>
       </div>
 
       {/* Filtros */}
@@ -226,6 +292,7 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
                 const isExpanded = expanded.has(key)
                 const docs = tipos[tipo]
                 const vencidos = docs.filter(d => validityInfo(d).tone === 'danger').length
+                const faltando = tipo === CATEGORIA_CND && companyOptions.includes(emp) ? cndsFaltando(emp) : []
                 return (
                   <div key={key}>
                     <button onClick={() => toggleGroup(key)}
@@ -236,6 +303,11 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
                       {vencidos > 0 && (
                         <span className="ml-1 inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-red-700">
                           {vencidos} vencido{vencidos !== 1 ? 's' : ''}
+                        </span>
+                      )}
+                      {faltando.length > 0 && (
+                        <span className="ml-1 inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                          {faltando.length} não anexada{faltando.length !== 1 ? 's' : ''}
                         </span>
                       )}
                     </button>
@@ -256,6 +328,9 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
                                   </a>
                                 ) : <span className="text-sm text-gray-700">{f.name}</span>}
                               </div>
+                              {tipo === CATEGORIA_CND && chaveDaCnd(f.name) && (
+                                <SolicitarCnd url={links[chaveDaCnd(f.name) as string]} orgao={CNDS_PADRAO.find(c => c.chave === chaveDaCnd(f.name))?.orgao} />
+                              )}
                               <span className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 ${toneClass[v.tone]}`}>
                                 {v.tone === 'danger' ? <ShieldAlert className="w-3 h-3" /> : v.tone === 'none' ? null : <Clock className="w-3 h-3" />}
                                 {v.label}
@@ -275,6 +350,22 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
                             </div>
                           )
                         })}
+                        {faltando.map(c => (
+                          <div key={c.chave} className="flex items-center gap-3 px-5 py-2.5 pl-11 bg-amber-50/30">
+                            <span className="flex-1 min-w-0 inline-flex items-center gap-1.5 text-sm text-gray-500">
+                              <FileText className="w-4 h-4 text-gray-300 shrink-0" />
+                              {c.nome}
+                            </span>
+                            <SolicitarCnd url={links[c.chave]} orgao={c.orgao} />
+                            <span className="inline-flex items-center text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 bg-amber-100 text-amber-800">
+                              Não anexada
+                            </span>
+                            <button onClick={() => anexarCnd(emp, c.nome)}
+                              className="inline-flex items-center gap-1 text-[12px] font-medium px-2 py-1 rounded-lg border border-dashed border-gray-300 text-gray-600 hover:border-primary hover:text-primary transition-colors shrink-0">
+                              <Upload className="w-3.5 h-3.5" />Anexar
+                            </button>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -364,6 +455,37 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
         </div>
       )}
 
+      {/* Links de emissão das CNDs (master) */}
+      {editandoLinks && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-5 py-4 border-b sticky top-0 bg-white">
+              <div>
+                <h2 className="text-base font-semibold text-gray-900">Links das CNDs</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">Site que o botão "Solicitar atualização" abre. Em branco volta ao padrão.</p>
+              </div>
+              <button onClick={() => setEditandoLinks(null)} className="p-1 rounded-lg hover:bg-gray-100 text-gray-400"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              {CNDS_PADRAO.map(c => (
+                <div key={c.chave} className="space-y-1">
+                  <label className="text-xs font-medium text-gray-600">{c.nome} <span className="text-gray-400">· {c.orgao}</span></label>
+                  <Input type="url" value={editandoLinks[c.chave] ?? ''} placeholder={c.urlPadrao}
+                    onChange={e => setEditandoLinks(l => ({ ...(l ?? {}), [c.chave]: e.target.value }))} />
+                </div>
+              ))}
+              {erroLinks && <p className="text-xs text-red-600 flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5 shrink-0" />{erroLinks}</p>}
+            </div>
+            <div className="flex justify-end gap-2 px-5 py-3 border-t bg-gray-50 rounded-b-2xl sticky bottom-0">
+              <Button variant="outline" onClick={() => setEditandoLinks(null)} disabled={salvandoLinks}>Cancelar</Button>
+              <Button onClick={salvarLinks} disabled={salvandoLinks} className="gap-1.5">
+                {salvandoLinks ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}Salvar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Confirmação de remoção */}
       {confirmDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
@@ -388,5 +510,17 @@ export function DocumentosEmpresaManager({ files: initial, companyOptions }: Pro
         </div>
       )}
     </div>
+  )
+}
+
+/** Abre o site oficial onde a certidão nova é emitida. No celular, só o ícone. */
+function SolicitarCnd({ url, orgao }: { url: string; orgao?: string }) {
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer"
+      title={`Solicitar atualização no site ${orgao ?? 'oficial'}`} aria-label={`Solicitar atualização no site ${orgao ?? 'oficial'}`}
+      className="inline-flex items-center gap-1 text-[12px] font-medium px-2 py-1 rounded-lg border border-gray-300 text-gray-700 hover:border-primary hover:text-primary transition-colors shrink-0">
+      <ExternalLink className="w-3.5 h-3.5" />
+      <span className="hidden sm:inline">Solicitar atualização</span>
+    </a>
   )
 }
