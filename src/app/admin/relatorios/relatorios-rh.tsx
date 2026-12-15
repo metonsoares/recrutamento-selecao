@@ -3,6 +3,7 @@ import { Fragment, useState } from 'react'
 import {
   Wallet, FileClock, Cake, Search, Download, Palmtree, ShieldAlert,
   ChevronDown, ChevronRight, FileText, FileDown, FolderArchive, Loader2,
+  CalendarDays, ChevronsDownUp, ChevronsUpDown,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatName, contemBusca } from '@/lib/helpers'
@@ -45,7 +46,30 @@ export interface AdvertenciaRegistro {
   file_name: string | null
 }
 
-type Aba = 'salarios' | 'experiencia' | 'aniversarios' | 'ferias' | 'advertencias'
+/** Uma folha de ponto anexada na ficha (`employee_files`, kind folha_ponto). */
+export interface FolhaPontoRegistro {
+  id: string
+  candidate_id: string
+  referencia: string | null   // "11/2026", "01/2026 a 04/2026"…
+  file_url: string | null
+  file_path: string | null
+  file_name: string | null
+  criado_em: string
+}
+
+type Aba = 'salarios' | 'experiencia' | 'aniversarios' | 'ferias' | 'advertencias' | 'ponto'
+
+/**
+ * Competência → AAAAMM para ordenar (mais recente primeiro). Período
+ * ("01/2026 a 04/2026") vale pelo último mês. Texto fora do padrão vai pro fim.
+ */
+function chaveCompetencia(ref: string | null): number {
+  const meses = [...(ref ?? '').matchAll(/(\d{1,2})[/\-.](\d{4}|\d{2})(?!\d)/g)]
+  const m = meses[meses.length - 1]
+  if (!m) return -1
+  const ano = m[2].length === 2 ? 2000 + Number(m[2]) : Number(m[2])
+  return ano * 100 + Number(m[1])
+}
 
 // ─── Helpers de data e valor ──────────────────────────────────────────────────
 
@@ -121,12 +145,13 @@ const ROTULO_FERIAS: Record<StatusFerias, { texto: string; classe: string }> = {
 // ─── Componente ───────────────────────────────────────────────────────────────
 
 export function RelatoriosRh({
-  colaboradores, empresas, ferias, advertencias,
+  colaboradores, empresas, ferias, advertencias, folhasPonto,
 }: {
   colaboradores: ColaboradorRelatorio[]
   empresas: EmpresaOpcao[]
   ferias: FeriasRegistro[]
   advertencias: AdvertenciaRegistro[]
+  folhasPonto: FolhaPontoRegistro[]
 }) {
   const [aba, setAba] = useState<Aba>('salarios')
   const [empresaFiltro, setEmpresaFiltro] = useState('')
@@ -138,6 +163,11 @@ export function RelatoriosRh({
   /** Advertências: quem está marcado para entrar no ZIP. */
   const [marcados, setMarcados] = useState<Set<string>>(new Set())
   const [zipando, setZipando] = useState(false)
+  /** Folhas de ponto: seleção e linhas abertas próprias — não se misturam com Advertências. */
+  const [marcadosPonto, setMarcadosPonto] = useState<Set<string>>(new Set())
+  const [abertosPonto, setAbertosPonto] = useState<Set<string>>(new Set())
+  const [competenciaPonto, setCompetenciaPonto] = useState('')
+  const [progressoPonto, setProgressoPonto] = useState('')
 
   const nomeEmpresa = empresas.find(e => e.id === empresaFiltro)?.nome
   const sufixo = nomeEmpresa ? '-' + nomeEmpresa.replace(/[^\w]+/g, '-') : ''
@@ -232,6 +262,79 @@ export function RelatoriosRh({
     setErroArquivo(erro ?? '')
   }
 
+  // ── Folhas de ponto ──
+  // Mesma ideia das Advertências: lista quem tem folha anexada; o filtro de
+  // competência recorta as folhas (e quem fica sem nenhuma sai da lista).
+  const competenciasPonto = [...new Set(folhasPonto.map(f => f.referencia ?? ''))]
+    .sort((a, b) => chaveCompetencia(b) - chaveCompetencia(a) || a.localeCompare(b))
+
+  const pontoPorCand = new Map<string, FolhaPontoRegistro[]>()
+  for (const f of folhasPonto) {
+    if (competenciaPonto && (f.referencia ?? '') !== competenciaPonto) continue
+    const arr = pontoPorCand.get(f.candidate_id) ?? []
+    arr.push(f)
+    pontoPorCand.set(f.candidate_id, arr)
+  }
+  for (const arr of pontoPorCand.values()) {
+    arr.sort((a, b) => chaveCompetencia(b.referencia) - chaveCompetencia(a.referencia)
+      || b.criado_em.localeCompare(a.criado_em))
+  }
+
+  const pontoLinhas = base
+    .map(c => ({ ...c, folhas: pontoPorCand.get(c.candidate_id) ?? [] }))
+    .filter(c => c.folhas.length > 0)
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+
+  const totalFolhasPonto = pontoLinhas.reduce((s, c) => s + c.folhas.length, 0)
+  const marcadosPontoVisiveis = pontoLinhas.filter(c => marcadosPonto.has(c.candidate_id))
+  const todosPontoAbertos = pontoLinhas.length > 0 && pontoLinhas.every(c => abertosPonto.has(c.candidate_id))
+
+  const alternarMarcadoPonto = (id: string) => setMarcadosPonto(s => {
+    const n = new Set(s)
+    if (n.has(id)) n.delete(id); else n.add(id)
+    return n
+  })
+  const alternarLinhaPonto = (id: string) => setAbertosPonto(s => {
+    const n = new Set(s)
+    if (n.has(id)) n.delete(id); else n.add(id)
+    return n
+  })
+
+  async function abrirFolha(e: React.MouseEvent, f: FolhaPontoRegistro) {
+    const erro = await abrirArquivoAssinado(e, { url: f.file_url, path: f.file_path, name: f.file_name })
+    setErroArquivo(erro ?? '')
+  }
+
+  /**
+   * ZIP das folhas de ponto dos marcados: uma pasta por pessoa, com as folhas
+   * da competência filtrada (ou todas). Montado no navegador.
+   */
+  async function baixarZipPonto() {
+    const pessoas = marcadosPontoVisiveis
+    if (pessoas.length === 0) { setErroArquivo('Marque ao menos um colaborador para baixar as folhas de ponto.'); return }
+    setErroArquivo('')
+    setZipando(true)
+    try {
+      const { gerarZipFolhasPonto } = await import('@/lib/zip-folhas-ponto')
+      const { blob, arquivos, falhas } = await gerarZipFolhasPonto(
+        pessoas.map(c => ({
+          nome: formatName(c.nome),
+          folhas: c.folhas.map(f => ({ id: f.id, reference: f.referencia, file_name: f.file_name, file_path: f.file_path })),
+        })),
+        (feitos, total) => setProgressoPonto(`${feitos} de ${total}`),
+      )
+      const comp = competenciaPonto ? '-' + competenciaPonto.replace(/[^\w]+/g, '-') : ''
+      if (arquivos > 0) baixarArquivo(blob, `folhas-de-ponto${comp}${sufixo}.zip`)
+      if (falhas.length > 0) {
+        setErroArquivo(`${falhas.length} folha(s) não entraram no ZIP: ${falhas.slice(0, 3).join(' · ')}`)
+      } else if (arquivos === 0) {
+        setErroArquivo('Nenhuma folha de ponto para baixar nos colaboradores marcados.')
+      }
+    } catch (e) {
+      setErroArquivo((e as Error).message || 'Não foi possível montar o ZIP.')
+    } finally { setZipando(false); setProgressoPonto('') }
+  }
+
   const contagemFerias = baseFerias.reduce((acc, c) => {
     const st = situacaoFerias(c.admissao, feriasPorCand.get(c.candidate_id) ?? []).status
     acc[st] = (acc[st] ?? 0) + 1
@@ -265,6 +368,16 @@ export function RelatoriosRh({
   }
 
   async function exportar() {
+    if (aba === 'ponto') {
+      // Uma linha por folha: no Excel dá para ver quem tem qual competência.
+      const linhas = pontoLinhas.flatMap(c => c.folhas.map(f => [
+        formatName(c.nome), c.empresa ?? '—', c.cargo ?? '—', f.referencia ?? '—', f.file_name ?? '',
+      ]))
+      return baixarArquivo(
+        await gerarXlsx([['Nome', 'Empresa', 'Cargo', 'Competência', 'Arquivo'], ...linhas], 'Folhas de ponto'),
+        `folhas-de-ponto${sufixo}.xlsx`,
+      )
+    }
     if (aba === 'advertencias') {
       // Uma linha por advertência: no Excel o que se filtra é a ocorrência,
       // não a pessoa.
@@ -347,6 +460,7 @@ export function RelatoriosRh({
       ? null
       : plural(feriasLinhas.length, 'na situação escolhida', 'na situação escolhida'),
     advertencias: `${plural(advLinhas.length, 'com advertência', 'com advertência')} (${plural(totalAdvertencias, 'advertência', 'advertências')})`,
+    ponto: `${plural(pontoLinhas.length, 'com folha de ponto', 'com folha de ponto')} (${plural(totalFolhasPonto, 'folha', 'folhas')})`,
   }
 
   const ABAS: { id: Aba; label: string; icone: React.ElementType; qtd: number }[] = [
@@ -355,6 +469,7 @@ export function RelatoriosRh({
     { id: 'aniversarios', label: 'Aniversariantes', icone: Cake, qtd: aniversariantes.length },
     { id: 'ferias', label: 'Férias', icone: Palmtree, qtd: feriasLinhas.length },
     { id: 'advertencias', label: 'Advertências', icone: ShieldAlert, qtd: advLinhas.length },
+    { id: 'ponto', label: 'Folhas de ponto', icone: CalendarDays, qtd: pontoLinhas.length },
   ]
 
   return (
@@ -415,6 +530,32 @@ export function RelatoriosRh({
               : <FolderArchive className="w-3.5 h-3.5" />}
             Baixar ZIP{marcados.size > 0 ? ` (${marcados.size})` : ''}
           </Button>
+        )}
+        {aba === 'ponto' && (
+          <>
+            <select value={competenciaPonto} onChange={e => setCompetenciaPonto(e.target.value)}
+              aria-label="Competência"
+              className="h-9 border border-gray-300 rounded-md px-2.5 text-sm bg-white min-w-[170px]">
+              <option value="">Todas as competências</option>
+              {competenciasPonto.map(r => <option key={r} value={r}>{r || 'Sem competência'}</option>)}
+            </select>
+            <Button variant="outline" className="gap-1.5 shrink-0"
+              onClick={() => setAbertosPonto(todosPontoAbertos ? new Set() : new Set(pontoLinhas.map(c => c.candidate_id)))}>
+              {todosPontoAbertos
+                ? <><ChevronsDownUp className="w-3.5 h-3.5" />Recolher</>
+                : <><ChevronsUpDown className="w-3.5 h-3.5" />Expandir</>}
+            </Button>
+            <Button variant="outline" onClick={baixarZipPonto} disabled={zipando}
+              title="Baixa as folhas de ponto dos marcados, uma pasta por colaborador"
+              className="gap-1.5 shrink-0">
+              {zipando
+                ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                : <FolderArchive className="w-3.5 h-3.5" />}
+              {zipando && progressoPonto
+                ? `Baixando ${progressoPonto}…`
+                : `Baixar ZIP${marcadosPontoVisiveis.length > 0 ? ` (${marcadosPontoVisiveis.length})` : ''}`}
+            </Button>
+          </>
         )}
         <Button variant="outline" onClick={exportar} className="gap-1.5 shrink-0">
           <Download className="w-3.5 h-3.5" />Exportar
@@ -547,6 +688,107 @@ export function RelatoriosRh({
                     {advLinhas.length} colaborador{advLinhas.length !== 1 ? 'es' : ''} com advertência
                   </td>
                   <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">{totalAdvertencias}</td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        )}
+
+        {aba === 'ponto' && (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-gray-50 text-left text-[11px] uppercase tracking-wide text-gray-500">
+                <th className="px-3 py-2 w-9">
+                  <input type="checkbox" aria-label="Marcar todos"
+                    checked={pontoLinhas.length > 0 && pontoLinhas.every(c => marcadosPonto.has(c.candidate_id))}
+                    onChange={e => setMarcadosPonto(e.target.checked
+                      ? new Set(pontoLinhas.map(c => c.candidate_id))
+                      : new Set())}
+                    className="accent-primary w-3.5 h-3.5 align-middle" />
+                </th>
+                {['Colaborador', 'Empresa', 'Cargo', 'Última competência', 'Folhas'].map(t => (
+                  <th key={t} className="px-4 py-2 font-semibold whitespace-nowrap">{t}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {pontoLinhas.map(c => {
+                const aberto = abertosPonto.has(c.candidate_id)
+                return (
+                  <Fragment key={c.candidate_id}>
+                    <tr className="hover:bg-gray-50 cursor-pointer" aria-expanded={aberto}
+                      onClick={() => alternarLinhaPonto(c.candidate_id)}>
+                      <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
+                        <input type="checkbox" aria-label={`Marcar ${c.nome}`}
+                          checked={marcadosPonto.has(c.candidate_id)}
+                          onChange={() => alternarMarcadoPonto(c.candidate_id)}
+                          className="accent-primary w-3.5 h-3.5 align-middle" />
+                      </td>
+                      <td className="px-4 py-2.5 font-medium text-gray-900 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          {aberto
+                            ? <ChevronDown className="w-3.5 h-3.5 text-gray-400" />
+                            : <ChevronRight className="w-3.5 h-3.5 text-gray-400" />}
+                          {formatName(c.nome)}
+                        </span>
+                        {c.vinculo === 'intermitente' && <Selo texto="Intermitente" />}
+                      </td>
+                      <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.empresa ?? '—'}</td>
+                      <td className="px-4 py-2.5 text-gray-600">{c.cargo ?? '—'}</td>
+                      <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.folhas[0]?.referencia ?? '—'}</td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full border bg-gray-100 text-gray-700 border-gray-200">
+                          <CalendarDays className="w-3 h-3" />
+                          {c.folhas.length}
+                        </span>
+                      </td>
+                    </tr>
+                    {aberto && (
+                      <tr className="bg-gray-50/70">
+                        <td colSpan={6} className="px-4 py-3">
+                          <ul className="space-y-2">
+                            {c.folhas.map(f => (
+                              <li key={f.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+                                <span className="font-semibold text-gray-900 whitespace-nowrap min-w-[92px]">
+                                  {f.referencia ?? 'sem competência'}
+                                </span>
+                                <span className="flex-1 min-w-[160px] text-gray-600 truncate" title={f.file_name ?? ''}>
+                                  {f.file_name ?? 'arquivo'}
+                                </span>
+                                {f.file_path || f.file_url ? (
+                                  <a href={f.file_url ?? undefined} onClick={e => abrirFolha(e, f)}
+                                    target="_blank" rel="noreferrer" download
+                                    className="inline-flex items-center gap-1.5 text-[12px] font-medium text-emerald-700 hover:underline whitespace-nowrap">
+                                    {f.file_name?.toLowerCase().endsWith('.pdf')
+                                      ? <FileText className="w-3.5 h-3.5 text-red-500" />
+                                      : <FileDown className="w-3.5 h-3.5 text-blue-500" />}
+                                    Baixar
+                                  </a>
+                                ) : (
+                                  <span className="text-[12px] text-gray-400 whitespace-nowrap">sem arquivo</span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                )
+              })}
+              {pontoLinhas.length === 0 && (
+                <Vazio colunas={6} texto={competenciaPonto
+                  ? 'Nenhuma folha de ponto nesta competência.'
+                  : 'Nenhuma folha de ponto anexada.'} />
+              )}
+            </tbody>
+            {pontoLinhas.length > 0 && (
+              <tfoot className="bg-gray-50 border-t">
+                <tr>
+                  <td colSpan={5} className="px-4 py-2.5 text-[12px] font-semibold text-gray-600">
+                    {pontoLinhas.length} colaborador{pontoLinhas.length !== 1 ? 'es' : ''} com folha de ponto
+                  </td>
+                  <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">{totalFolhasPonto}</td>
                 </tr>
               </tfoot>
             )}

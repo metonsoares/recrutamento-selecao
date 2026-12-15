@@ -3,7 +3,7 @@ import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { dataPura } from '@/lib/helpers'
 import { nascimentosPorApp } from '@/lib/nascimento'
-import { RelatoriosRh, ColaboradorRelatorio, EmpresaOpcao, FeriasRegistro, AdvertenciaRegistro } from './relatorios-rh'
+import { RelatoriosRh, ColaboradorRelatorio, EmpresaOpcao, FeriasRegistro, AdvertenciaRegistro, FolhaPontoRegistro } from './relatorios-rh'
 
 export default async function RelatoriosPage() {
   await requirePermission('relatorios.ver')
@@ -108,6 +108,27 @@ export default async function RelatoriosPage() {
     file_name: (a.file_name as string) ?? null,
   }))
 
+  // Folhas de ponto anexadas na ficha (aba "Folhas de ponto"). Só os dados
+  // da linha: o arquivo é assinado no clique ou no ZIP, nunca no render.
+  const { data: pontoData } = idsColab.length
+    ? await service.from('employee_files')
+        .select('id, candidate_id, reference, file_url, file_path, file_name, created_at')
+        .eq('kind', 'folha_ponto')
+        .in('candidate_id', idsColab)
+        .order('created_at', { ascending: false })
+        .range(0, 4999)
+    : { data: [] as Record<string, unknown>[] }
+
+  const folhasPonto: FolhaPontoRegistro[] = (pontoData ?? []).map(f => ({
+    id: f.id as string,
+    candidate_id: f.candidate_id as string,
+    referencia: ((f.reference as string) ?? '').trim() || null,
+    file_url: (f.file_url as string) ?? null,
+    file_path: (f.file_path as string) ?? null,
+    file_name: (f.file_name as string) ?? null,
+    criado_em: f.created_at as string,
+  }))
+
   const empresasOpcoes: EmpresaOpcao[] = Array.from(
     new Map(colaboradores.filter(c => c.empresa_id).map(c => [c.empresa_id as string, c.empresa ?? '—'])).entries(),
   ).map(([id, nome]) => ({ id, nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
@@ -116,11 +137,11 @@ export default async function RelatoriosPage() {
     <div className="p-4 sm:p-6 space-y-6 max-w-full overflow-x-hidden">
       <div>
         <h1 className="text-xl sm:text-2xl font-bold">Relatórios</h1>
-        <p className="text-muted-foreground text-sm mt-1">Quadro de pessoal: salários, contratos, aniversários, férias e advertências</p>
+        <p className="text-muted-foreground text-sm mt-1">Quadro de pessoal: salários, contratos, aniversários, férias, advertências e folhas de ponto</p>
       </div>
 
       {/* Relatórios de RH */}
-      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} />
+      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} />
     </div>
   )
 }
