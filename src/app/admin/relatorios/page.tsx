@@ -108,13 +108,50 @@ export default async function RelatoriosPage() {
     file_name: (a.file_name as string) ?? null,
   }))
 
+  // Desligados: só a aba Folhas de ponto mostra (pedido do dono, 14/12/2026 —
+  // a folha de quem saiu também precisa ser baixada). As outras abas seguem
+  // falando só de quem está na ativa.
+  const { data: appsDesl } = await service.from('applications')
+    .select('id, candidate_id, admission_form')
+    .eq('status', 'desligado')
+    .eq('is_latest', true)
+  const idsDeslCand = [...new Set((appsDesl ?? []).map(a => a.candidate_id as string).filter(Boolean))]
+    .filter(id => !rhCandPorId.has(id))
+  const { data: candsDesl } = idsDeslCand.length
+    ? await service.from('candidates').select('id, full_name, deleted_at').in('id', idsDeslCand)
+    : { data: [] as { id: string; full_name: string; deleted_at: string | null }[] }
+  const candDeslPorId = new Map((candsDesl ?? []).map(c => [c.id as string, c]))
+
+  const desligados: ColaboradorRelatorio[] = (appsDesl ?? [])
+    .map(a => {
+      const c = candDeslPorId.get(a.candidate_id as string)
+      if (!c || c.deleted_at) return null
+      const af = a.admission_form as Record<string, unknown> | null
+      const empresaId = String(af?.selected_company_id ?? '')
+      return {
+        candidate_id: a.candidate_id as string,
+        nome: c.full_name as string,
+        cargo: String(af?.function_title ?? '').trim() || null,
+        empresa_id: empresaId || null,
+        empresa: rhEmpresaPorId.get(empresaId) ?? null,
+        salario: null,
+        admissao: String(af?.admission_date ?? '').trim() || null,
+        contrato_experiencia: null,
+        nascimento: null,
+        vinculo: 'contratado' as const,
+        desligado: true,
+      }
+    })
+    .filter(Boolean) as ColaboradorRelatorio[]
+
   // Folhas de ponto anexadas na ficha (aba "Folhas de ponto"). Só os dados
   // da linha: o arquivo é assinado no clique ou no ZIP, nunca no render.
-  const { data: pontoData } = idsColab.length
+  const idsPonto = [...idsColab, ...desligados.map(d => d.candidate_id)]
+  const { data: pontoData } = idsPonto.length
     ? await service.from('employee_files')
         .select('id, candidate_id, reference, file_url, file_path, file_name, created_at')
         .eq('kind', 'folha_ponto')
-        .in('candidate_id', idsColab)
+        .in('candidate_id', idsPonto)
         .order('created_at', { ascending: false })
         .range(0, 4999)
     : { data: [] as Record<string, unknown>[] }
@@ -130,7 +167,7 @@ export default async function RelatoriosPage() {
   }))
 
   const empresasOpcoes: EmpresaOpcao[] = Array.from(
-    new Map(colaboradores.filter(c => c.empresa_id).map(c => [c.empresa_id as string, c.empresa ?? '—'])).entries(),
+    new Map([...colaboradores, ...desligados].filter(c => c.empresa_id).map(c => [c.empresa_id as string, c.empresa ?? '—'])).entries(),
   ).map(([id, nome]) => ({ id, nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
 
   return (
@@ -141,7 +178,7 @@ export default async function RelatoriosPage() {
       </div>
 
       {/* Relatórios de RH */}
-      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} />
+      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} desligados={desligados} />
     </div>
   )
 }

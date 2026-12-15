@@ -1,5 +1,5 @@
 'use client'
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import {
   Wallet, FileClock, Cake, Search, Download, Palmtree, ShieldAlert,
   ChevronDown, ChevronRight, FileText, FileDown, FolderArchive, Loader2,
@@ -29,6 +29,8 @@ export interface ColaboradorRelatorio {
   contrato_experiencia: string | null // "45 + 45 dias" | "Sem experiência"
   nascimento: string | null          // yyyy-mm-dd
   vinculo: 'contratado' | 'intermitente'
+  /** Só a aba Folhas de ponto recebe desligados. */
+  desligado?: boolean
 }
 
 export interface EmpresaOpcao { id: string; nome: string }
@@ -145,13 +147,14 @@ const ROTULO_FERIAS: Record<StatusFerias, { texto: string; classe: string }> = {
 // ─── Componente ───────────────────────────────────────────────────────────────
 
 export function RelatoriosRh({
-  colaboradores, empresas, ferias, advertencias, folhasPonto,
+  colaboradores, empresas, ferias, advertencias, folhasPonto, desligados,
 }: {
   colaboradores: ColaboradorRelatorio[]
   empresas: EmpresaOpcao[]
   ferias: FeriasRegistro[]
   advertencias: AdvertenciaRegistro[]
   folhasPonto: FolhaPontoRegistro[]
+  desligados: ColaboradorRelatorio[]
 }) {
   const [aba, setAba] = useState<Aba>('salarios')
   const [empresaFiltro, setEmpresaFiltro] = useState('')
@@ -166,17 +169,20 @@ export function RelatoriosRh({
   /** Folhas de ponto: seleção e linhas abertas próprias — não se misturam com Advertências. */
   const [marcadosPonto, setMarcadosPonto] = useState<Set<string>>(new Set())
   const [abertosPonto, setAbertosPonto] = useState<Set<string>>(new Set())
-  const [competenciaPonto, setCompetenciaPonto] = useState('')
+  /** Competências marcadas no filtro; vazio = todas. */
+  const [competenciasMarcadas, setCompetenciasMarcadas] = useState<Set<string>>(new Set())
+  const [situacaoPonto, setSituacaoPonto] = useState<'' | 'ativos' | 'desligados'>('')
   const [progressoPonto, setProgressoPonto] = useState('')
 
   const nomeEmpresa = empresas.find(e => e.id === empresaFiltro)?.nome
   const sufixo = nomeEmpresa ? '-' + nomeEmpresa.replace(/[^\w]+/g, '-') : ''
 
-  const base = colaboradores.filter(c => {
+  const passaFiltro = (c: ColaboradorRelatorio) => {
     if (empresaFiltro && c.empresa_id !== empresaFiltro) return false
     if (!busca.trim()) return true
     return contemBusca(`${c.nome} ${c.cargo ?? ''}`, busca)
-  })
+  }
+  const base = colaboradores.filter(passaFiltro)
 
   // ── Salários ──
   // Intermitentes costumam ter VALOR/HORA na ficha (ex.: R$ 8,60). Somar isso
@@ -265,12 +271,13 @@ export function RelatoriosRh({
   // ── Folhas de ponto ──
   // Mesma ideia das Advertências: lista quem tem folha anexada; o filtro de
   // competência recorta as folhas (e quem fica sem nenhuma sai da lista).
+  // Aqui entram também os desligados — a folha de quem saiu também se baixa.
   const competenciasPonto = [...new Set(folhasPonto.map(f => f.referencia ?? ''))]
     .sort((a, b) => chaveCompetencia(b) - chaveCompetencia(a) || a.localeCompare(b))
 
   const pontoPorCand = new Map<string, FolhaPontoRegistro[]>()
   for (const f of folhasPonto) {
-    if (competenciaPonto && (f.referencia ?? '') !== competenciaPonto) continue
+    if (competenciasMarcadas.size > 0 && !competenciasMarcadas.has(f.referencia ?? '')) continue
     const arr = pontoPorCand.get(f.candidate_id) ?? []
     arr.push(f)
     pontoPorCand.set(f.candidate_id, arr)
@@ -280,12 +287,16 @@ export function RelatoriosRh({
       || b.criado_em.localeCompare(a.criado_em))
   }
 
-  const pontoLinhas = base
+  const basePonto = [...base, ...desligados.filter(passaFiltro)].filter(c =>
+    situacaoPonto === 'ativos' ? !c.desligado : situacaoPonto === 'desligados' ? !!c.desligado : true)
+
+  const pontoLinhas = basePonto
     .map(c => ({ ...c, folhas: pontoPorCand.get(c.candidate_id) ?? [] }))
     .filter(c => c.folhas.length > 0)
     .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
 
   const totalFolhasPonto = pontoLinhas.reduce((s, c) => s + c.folhas.length, 0)
+  const pontoDesligados = pontoLinhas.filter(c => c.desligado).length
   const marcadosPontoVisiveis = pontoLinhas.filter(c => marcadosPonto.has(c.candidate_id))
   const todosPontoAbertos = pontoLinhas.length > 0 && pontoLinhas.every(c => abertosPonto.has(c.candidate_id))
 
@@ -323,7 +334,9 @@ export function RelatoriosRh({
         })),
         (feitos, total) => setProgressoPonto(`${feitos} de ${total}`),
       )
-      const comp = competenciaPonto ? '-' + competenciaPonto.replace(/[^\w]+/g, '-') : ''
+      const comp = competenciasMarcadas.size === 1
+        ? '-' + [...competenciasMarcadas][0].replace(/[^\w]+/g, '-')
+        : competenciasMarcadas.size > 1 ? `-${competenciasMarcadas.size}-competencias` : ''
       if (arquivos > 0) baixarArquivo(blob, `folhas-de-ponto${comp}${sufixo}.zip`)
       if (falhas.length > 0) {
         setErroArquivo(`${falhas.length} folha(s) não entraram no ZIP: ${falhas.slice(0, 3).join(' · ')}`)
@@ -460,7 +473,8 @@ export function RelatoriosRh({
       ? null
       : plural(feriasLinhas.length, 'na situação escolhida', 'na situação escolhida'),
     advertencias: `${plural(advLinhas.length, 'com advertência', 'com advertência')} (${plural(totalAdvertencias, 'advertência', 'advertências')})`,
-    ponto: `${plural(pontoLinhas.length, 'com folha de ponto', 'com folha de ponto')} (${plural(totalFolhasPonto, 'folha', 'folhas')})`,
+    ponto: `${plural(pontoLinhas.length, 'com folha de ponto', 'com folha de ponto')} (${plural(totalFolhasPonto, 'folha', 'folhas')})`
+      + (pontoDesligados > 0 ? ` · ${plural(pontoDesligados, 'desligado', 'desligados')} incluído${pontoDesligados !== 1 ? 's' : ''}` : ''),
   }
 
   const ABAS: { id: Aba; label: string; icone: React.ElementType; qtd: number }[] = [
@@ -533,11 +547,14 @@ export function RelatoriosRh({
         )}
         {aba === 'ponto' && (
           <>
-            <select value={competenciaPonto} onChange={e => setCompetenciaPonto(e.target.value)}
-              aria-label="Competência"
-              className="h-9 border border-gray-300 rounded-md px-2.5 text-sm bg-white min-w-[170px]">
-              <option value="">Todas as competências</option>
-              {competenciasPonto.map(r => <option key={r} value={r}>{r || 'Sem competência'}</option>)}
+            <SeletorCompetencias opcoes={competenciasPonto} marcadas={competenciasMarcadas}
+              aoMudar={setCompetenciasMarcadas} />
+            <select value={situacaoPonto} onChange={e => setSituacaoPonto(e.target.value as '' | 'ativos' | 'desligados')}
+              aria-label="Situação"
+              className="h-9 border border-gray-300 rounded-md px-2.5 text-sm bg-white min-w-[150px]">
+              <option value="">Ativos e desligados</option>
+              <option value="ativos">Só ativos</option>
+              <option value="desligados">Só desligados</option>
             </select>
             <Button variant="outline" className="gap-1.5 shrink-0"
               onClick={() => setAbertosPonto(todosPontoAbertos ? new Set() : new Set(pontoLinhas.map(c => c.candidate_id)))}>
@@ -732,6 +749,7 @@ export function RelatoriosRh({
                           {formatName(c.nome)}
                         </span>
                         {c.vinculo === 'intermitente' && <Selo texto="Intermitente" />}
+                        {c.desligado && <Selo texto="Desligado" />}
                       </td>
                       <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.empresa ?? '—'}</td>
                       <td className="px-4 py-2.5 text-gray-600">{c.cargo ?? '—'}</td>
@@ -777,8 +795,8 @@ export function RelatoriosRh({
                 )
               })}
               {pontoLinhas.length === 0 && (
-                <Vazio colunas={6} texto={competenciaPonto
-                  ? 'Nenhuma folha de ponto nesta competência.'
+                <Vazio colunas={6} texto={competenciasMarcadas.size > 0
+                  ? 'Nenhuma folha de ponto nas competências marcadas.'
                   : 'Nenhuma folha de ponto anexada.'} />
               )}
             </tbody>
@@ -989,5 +1007,76 @@ function Selo({ texto }: { texto: string }) {
     <span className="ml-2 text-[9px] font-bold uppercase tracking-wide rounded-full px-1.5 py-0.5 bg-sky-100 text-sky-700 align-middle">
       {texto}
     </span>
+  )
+}
+
+/**
+ * Filtro de competências com caixas de marcar: escolhe um ou mais meses.
+ * Nenhuma marcada = todas. Painel próprio (não <select multiple>, que no
+ * desktop exige Ctrl+clique e ninguém descobre).
+ */
+function SeletorCompetencias({ opcoes, marcadas, aoMudar }: {
+  opcoes: string[]
+  marcadas: Set<string>
+  aoMudar: (s: Set<string>) => void
+}) {
+  const [aberto, setAberto] = useState(false)
+  const caixa = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!aberto) return
+    const fora = (e: MouseEvent) => { if (!caixa.current?.contains(e.target as Node)) setAberto(false) }
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setAberto(false) }
+    document.addEventListener('mousedown', fora)
+    document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('mousedown', fora); document.removeEventListener('keydown', esc) }
+  }, [aberto])
+
+  const alternar = (r: string) => {
+    const n = new Set(marcadas)
+    if (n.has(r)) n.delete(r); else n.add(r)
+    aoMudar(n)
+  }
+
+  const rotulo = marcadas.size === 0
+    ? 'Todas as competências'
+    : marcadas.size === 1
+      ? ([...marcadas][0] || 'Sem competência')
+      : `${marcadas.size} competências`
+
+  return (
+    <div ref={caixa} className="relative">
+      <button type="button" onClick={() => setAberto(a => !a)} aria-expanded={aberto} aria-haspopup="listbox"
+        className={`h-9 w-full sm:w-auto min-w-[190px] border rounded-md px-2.5 text-sm bg-white inline-flex items-center justify-between gap-2 ${
+          marcadas.size > 0 ? 'border-primary text-gray-900 font-medium' : 'border-gray-300'
+        }`}>
+        <span className="truncate">{rotulo}</span>
+        <ChevronDown className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+      </button>
+      {aberto && (
+        <div className="absolute z-30 mt-1 left-0 w-[min(260px,calc(100vw-2rem))] rounded-lg border bg-white shadow-lg">
+          <div className="flex items-center justify-between px-3 py-2 border-b text-[12px]">
+            <span className="text-gray-500">{marcadas.size > 0 ? `${marcadas.size} marcada${marcadas.size !== 1 ? 's' : ''}` : 'Nenhuma = todas'}</span>
+            <span className="flex gap-3">
+              <button type="button" className="text-emerald-700 font-medium hover:underline"
+                onClick={() => aoMudar(new Set(opcoes))}>Marcar todas</button>
+              <button type="button" className="text-gray-500 hover:underline"
+                onClick={() => aoMudar(new Set())}>Limpar</button>
+            </span>
+          </div>
+          <ul role="listbox" aria-multiselectable="true" className="max-h-72 overflow-y-auto py-1">
+            {opcoes.map(r => (
+              <li key={r}>
+                <label className="flex items-center gap-2 px-3 py-2 sm:py-1.5 text-sm cursor-pointer hover:bg-gray-50">
+                  <input type="checkbox" checked={marcadas.has(r)} onChange={() => alternar(r)}
+                    className="accent-primary w-4 h-4" />
+                  {r || 'Sem competência'}
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   )
 }
