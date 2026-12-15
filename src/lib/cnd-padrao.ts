@@ -48,7 +48,7 @@ export const CNDS_PADRAO: CndPadrao[] = [
   },
   {
     chave: 'pge', nome: 'CND - PGE', padrao: /\bpge\b|divida ativa|estadual/,
-    urlPadrao: 'https://www.pge.rj.gov.br/divida-ativa/certidao-de-regularidade-fiscal',
+    urlPadrao: 'https://pge.rj.gov.br/divida-ativa-certidao-de-regularidade-fiscal',
     orgao: 'PGE-RJ',
   },
   {
