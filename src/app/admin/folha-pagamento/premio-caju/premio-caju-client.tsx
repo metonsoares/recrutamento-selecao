@@ -5,7 +5,7 @@ import Link from 'next/link'
 import {
   Gift, Search, Download, CheckCircle2, AlertCircle, Loader2, Check,
   ExternalLink, History, ChevronLeft, ChevronRight, ChevronDown, Ban, Copy,
-  FileSpreadsheet, FileText, FileCode, Trash2, Pencil, X,
+  FileSpreadsheet, FileText, FileCode, Trash2, Pencil, X, Undo2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatName, contemBusca } from '@/lib/helpers'
@@ -33,6 +33,8 @@ export interface LinhaCaju {
   dias_mes: number
   /** Passou o mês inteiro afastado (contrato suspenso, INSS): não recebe. */
   afastado_mes: boolean
+  /** Marcado pelo master como sem direito nesta competência (null = sem marcação). */
+  sem_direito: { motivo: string; por: string | null; em: string } | null
   elegivel: boolean
 }
 
@@ -115,6 +117,48 @@ export function PremioCajuClient({
   const [editandoPremio, setEditandoPremio] = useState<
     { linha: LinhaCaju; pagamento: PagamentoHistorico; valor: string } | null
   >(null)
+  const [marcando, setMarcando] = useState<{ linha: LinhaCaju; motivo: string } | null>(null)
+  const [desfazendo, setDesfazendo] = useState<string | null>(null)
+
+  /** Marca (ou troca o motivo de) uma pessoa como sem direito ao prêmio no mês. */
+  async function marcarSemDireito() {
+    if (!marcando) return
+    const motivo = marcando.motivo.trim()
+    if (motivo.length < 3) { setErro('Escreva o motivo.'); return }
+    setExcluindo(true); setErro(''); setOk('')
+    try {
+      const res = await fetch('/api/admin/folha-pagamento/premio-caju/sem-direito', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ competencia, candidate_id: marcando.linha.candidate_id, motivo }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Erro ao marcar.')
+      setOk(`${formatName(marcando.linha.nome)} marcado sem direito ao prêmio em ${rotuloMes(competencia)}.`)
+      // O valor digitado na linha não vale mais: sai do ajuste.
+      setAjustes(a => { const n = { ...a }; delete n[marcando.linha.candidate_id]; return n })
+      setMarcando(null)
+      router.refresh()
+    } catch (e) {
+      setErro((e as Error).message)
+    } finally { setExcluindo(false) }
+  }
+
+  /** Desfaz a marcação: a pessoa volta às regras automáticas do mês. */
+  async function desfazerSemDireito(l: LinhaCaju) {
+    setDesfazendo(l.candidate_id); setErro(''); setOk('')
+    try {
+      const res = await fetch('/api/admin/folha-pagamento/premio-caju/sem-direito', {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ competencia, candidate_id: l.candidate_id }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || 'Erro ao desfazer.')
+      setOk(`${formatName(l.nome)} voltou a seguir as regras do mês.`)
+      router.refresh()
+    } catch (e) {
+      setErro((e as Error).message)
+    } finally { setDesfazendo(null) }
+  }
 
   async function salvarValorPremio() {
     if (!editandoPremio) return
@@ -236,6 +280,10 @@ export function PremioCajuClient({
     l => l.elegivel && (!empresaFiltro || l.empresa_id === empresaFiltro),
   )
   const bloqueados = filtradas.length - elegiveis.length
+  // Marcados pelo master no escopo do fechamento (aviso no Aprovar).
+  const marcadosNoEscopo = linhas.filter(
+    l => l.sem_direito && (!empresaFiltro || l.empresa_id === empresaFiltro),
+  )
   /**
    * Total do mês. Em mês já aprovado é a SOMA DO FECHAMENTO (inclusive de quem
    * saiu da lista depois, por falta ou desligamento); enquanto não há
@@ -408,6 +456,7 @@ export function PremioCajuClient({
         Recebem os contratados <strong>já efetivados</strong> e <strong>sem falta injustificada e sem advertência</strong> em {rotuloMes(competencia)}.
         Quem ainda estava <strong>em experiência no último dia do mês</strong> não recebe — quem foi efetivado durante o mês recebe.
         Quem está com “Não aplicável” no documento não entra na lista. Afastamento e atestado não tiram o prêmio.
+        O master pode marcar alguém como <strong>sem direito no mês</strong>, com o motivo — a pessoa fica de fora do fechamento.
       </div>
 
       {/* ── Filtros e valor ── */}
@@ -555,9 +604,9 @@ export function PremioCajuClient({
                     </td>
                     <td className="px-4 py-2.5 text-gray-600 hidden md:table-cell">{l.cargo ?? '—'}</td>
                     <td className="px-4 py-2.5 text-gray-600 hidden sm:table-cell">{l.empresa ?? '—'}</td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-4 py-2.5 min-w-[180px]">
                       {l.elegivel ? (
-                        <span className="inline-flex flex-col gap-0.5">
+                        <span className="inline-flex flex-col items-start gap-0.5">
                           <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-emerald-700">
                             <CheckCircle2 className="w-3.5 h-3.5" />Sem ocorrência
                           </span>
@@ -566,16 +615,61 @@ export function PremioCajuClient({
                               Proporcional: {l.dias_mes - l.dias_ferias} de {l.dias_mes} dias
                             </span>
                           )}
+                          <button
+                            onClick={() => { setErro(''); setOk(''); setMarcando({ linha: l, motivo: '' }) }}
+                            title="Tirar o prêmio desta pessoa neste mês, com o motivo"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-500 hover:text-red-600 hover:underline"
+                          >
+                            <Ban className="w-3 h-3" />Marcar sem direito
+                          </button>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-red-600">
-                          <Ban className="w-3.5 h-3.5" />
-                          {[l.sem_data_admissao ? 'Sem data de admissão' : null,
-                            l.afastado_mes ? 'Afastado o mês inteiro' : null,
-                            l.em_experiencia ? 'Em experiência' : null,
-                            l.faltas > 0 ? `${l.faltas} falta${l.faltas !== 1 ? 's' : ''}` : null,
-                            l.advertencias > 0 ? `${l.advertencias} advertência${l.advertencias !== 1 ? 's' : ''}` : null,
-                          ].filter(Boolean).join(' · ')}
+                        <span className="inline-flex flex-col items-start gap-1">
+                          {(() => {
+                            const motivosRegra = [l.sem_data_admissao ? 'Sem data de admissão' : null,
+                              l.afastado_mes ? 'Afastado o mês inteiro' : null,
+                              l.em_experiencia ? 'Em experiência' : null,
+                              l.faltas > 0 ? `${l.faltas} falta${l.faltas !== 1 ? 's' : ''}` : null,
+                              l.advertencias > 0 ? `${l.advertencias} advertência${l.advertencias !== 1 ? 's' : ''}` : null,
+                            ].filter(Boolean).join(' · ')
+                            return motivosRegra ? (
+                              <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-red-600">
+                                <Ban className="w-3.5 h-3.5" />{motivosRegra}
+                              </span>
+                            ) : null
+                          })()}
+                          {l.sem_direito && (
+                            <span className="block rounded-md border border-red-200 bg-white px-2 py-1 max-w-[280px]">
+                              <span className="flex items-center gap-1 text-[12px] font-semibold text-red-600">
+                                <Ban className="w-3.5 h-3.5 shrink-0" />Sem direito no mês
+                              </span>
+                              <span className="block text-[11.5px] text-gray-700 whitespace-normal break-words">
+                                {l.sem_direito.motivo}
+                              </span>
+                              <span className="block text-[10.5px] text-muted-foreground">
+                                {l.sem_direito.por ? `por ${l.sem_direito.por}` : 'marcado pelo master'}
+                              </span>
+                              <span className="flex items-center gap-3 mt-0.5">
+                                <button
+                                  onClick={() => { setErro(''); setOk(''); setMarcando({ linha: l, motivo: l.sem_direito?.motivo ?? '' }) }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                                >
+                                  <Pencil className="w-3 h-3" />Motivo
+                                </button>
+                                <button
+                                  onClick={() => desfazerSemDireito(l)}
+                                  disabled={desfazendo === l.candidate_id}
+                                  title="Tirar a marcação: a pessoa volta a seguir as regras do mês"
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-600 hover:text-gray-900 hover:underline disabled:opacity-50"
+                                >
+                                  {desfazendo === l.candidate_id
+                                    ? <Loader2 className="w-3 h-3 animate-spin" />
+                                    : <Undo2 className="w-3 h-3" />}
+                                  Desfazer
+                                </button>
+                              </span>
+                            </span>
+                          )}
                         </span>
                       )}
                     </td>
@@ -628,6 +722,20 @@ export function PremioCajuClient({
                   {elegiveis.length - comValor} sem valor preenchido ficam de fora.
                 </p>
               )}
+              {marcadosNoEscopo.length > 0 && (
+                <div className="text-[12px] text-red-700 rounded-md bg-red-50 border border-red-100 px-2.5 py-1.5">
+                  <p className="font-semibold">
+                    {marcadosNoEscopo.length} marcado{marcadosNoEscopo.length !== 1 ? 's' : ''} sem direito ficam de fora:
+                  </p>
+                  <ul className="mt-0.5 space-y-0.5">
+                    {marcadosNoEscopo.map(l => (
+                      <li key={l.candidate_id} className="break-words">
+                        {formatName(l.nome)} — {l.sem_direito?.motivo}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <p className="text-[12px] text-gray-500">
                 Fica registrado com seu usuário e a data.
                 {nomeEmpresa
@@ -639,6 +747,54 @@ export function PremioCajuClient({
               <Button variant="outline" onClick={() => setConfirmando(false)} disabled={salvando}>Cancelar</Button>
               <Button onClick={aprovar} disabled={salvando} className="gap-1.5">
                 {salvando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}Aprovar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Marcar sem direito no mês (só master: a tela inteira é do master) ── */}
+      {marcando && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
+          onClick={() => !excluindo && setMarcando(null)}>
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-2.5 px-5 py-4 border-b">
+              <div className="w-9 h-9 rounded-full bg-red-50 flex items-center justify-center shrink-0">
+                <Ban className="w-4 h-4 text-red-600" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-gray-900 truncate">Sem direito ao prêmio</h2>
+                <p className="text-[11px] text-muted-foreground truncate">
+                  {formatName(marcando.linha.nome)} · {maiuscula(rotuloMes(competencia))}
+                </p>
+              </div>
+            </div>
+            <div className="px-5 py-4 space-y-1.5">
+              <label htmlFor="motivo-sem-direito" className="text-[11px] font-medium text-gray-600">
+                Motivo <span className="text-red-600">*</span>
+              </label>
+              <textarea
+                id="motivo-sem-direito"
+                value={marcando.motivo} autoFocus rows={3} maxLength={500}
+                onChange={e => setMarcando(m => m && ({ ...m, motivo: e.target.value }))}
+                placeholder="Ex.: atrasos recorrentes no mês"
+                className="w-full border border-gray-300 rounded-md px-2.5 py-2 text-sm bg-white resize-y"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Vale só para {rotuloMes(competencia)}: a pessoa sai de quem vai receber e fica de fora ao aprovar.
+              </p>
+              {aprovadoPorCand.has(marcando.linha.candidate_id) && (
+                <p className="text-[11.5px] text-amber-700">
+                  Ela já está no fechamento aprovado deste mês ({brl(aprovadoPorCand.get(marcando.linha.candidate_id) ?? 0)}).
+                  Reaprove o mês para tirá-la do pagamento.
+                </p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 px-5 py-3 border-t bg-gray-50 rounded-b-2xl">
+              <Button variant="outline" onClick={() => setMarcando(null)} disabled={excluindo}>Cancelar</Button>
+              <Button variant="destructive" onClick={marcarSemDireito}
+                disabled={excluindo || marcando.motivo.trim().length < 3} className="gap-1.5">
+                {excluindo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Ban className="w-3.5 h-3.5" />}Marcar sem direito
               </Button>
             </div>
           </div>

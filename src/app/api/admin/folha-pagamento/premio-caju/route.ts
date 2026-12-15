@@ -65,8 +65,14 @@ export async function POST(req: NextRequest) {
       await supabase.from('premio_caju_itens').delete().eq('ciclo_id', ciclo.id)
     }
 
+    // Quem o master marcou "sem direito" neste mês nunca entra no fechamento,
+    // mesmo que a tela (aberta antes da marcação) ainda o mande.
+    const { data: semDireito } = await supabase
+      .from('premio_caju_sem_direito').select('candidate_id').eq('competencia', competencia)
+    const foraDoMes = new Set((semDireito ?? []).map(s => s.candidate_id as string))
+
     const linhas = itens
-      .filter(i => i.candidate_id && Number(i.valor) > 0)
+      .filter(i => i.candidate_id && Number(i.valor) > 0 && !foraDoMes.has(i.candidate_id))
       .map(i => ({
         ciclo_id: ciclo.id as string,
         candidate_id: i.candidate_id,
@@ -90,7 +96,8 @@ export async function POST(req: NextRequest) {
       .update({ total: Math.round(totalMes * 100) / 100 })
       .eq('id', ciclo.id)
 
-    return NextResponse.json({ ok: true, aprovados: linhas.length, total, total_mes: totalMes })
+    const totalAprovado = linhas.reduce((s, l) => s + l.valor, 0)
+    return NextResponse.json({ ok: true, aprovados: linhas.length, total: totalAprovado, total_mes: totalMes })
   } catch (err) {
     console.error('[premio-caju POST]', err)
     return NextResponse.json({ error: 'Erro interno.' }, { status: 500 })

@@ -49,7 +49,7 @@ export default async function PremioCajuPage({
 
   const supabase = await createSupabaseServiceClient()
 
-  const [{ data: apps }, { data: empresas }, { data: ciclo }] = await Promise.all([
+  const [{ data: apps }, { data: empresas }, { data: ciclo }, { data: semDireito }] = await Promise.all([
     supabase
       .from('applications')
       .select('candidate_id, admission_form, admission_form_history, company_docs')
@@ -57,7 +57,11 @@ export default async function PremioCajuPage({
       .eq('status', 'contratado'),
     supabase.from('companies').select('id, apelido, razao_social').order('apelido'),
     supabase.from('premio_caju_ciclos').select('*').eq('competencia', competencia).maybeSingle(),
+    // Marcados pelo master como "sem direito" nesta competência, com o motivo.
+    supabase.from('premio_caju_sem_direito').select('candidate_id, motivo, marcado_por, marcado_em')
+      .eq('competencia', competencia),
   ])
+  const semDireitoPorCand = new Map((semDireito ?? []).map(s => [s.candidate_id as string, s]))
 
   const appsList = apps ?? []
   const candIds = appsList.map(a => a.candidate_id as string).filter(Boolean)
@@ -211,6 +215,7 @@ export default async function PremioCajuPage({
       const emExperiencia = fimExp !== null && fimExp >= fim
 
       const diasFerias = diasDeFeriasNoPeriodo(feriasPorCand.get(id) ?? [], inicio, fim)
+      const marcado = semDireitoPorCand.get(id)
 
       return {
         candidate_id: id,
@@ -226,11 +231,16 @@ export default async function PremioCajuPage({
         dias_ferias: diasFerias,
         dias_mes: diasNoMes,
         afastado_mes: afastadoMesInteiro.has(id),
+        sem_direito: marcado ? {
+          motivo: String(marcado.motivo ?? ''),
+          por: (marcado.marcado_por as string) ?? null,
+          em: String(marcado.marcado_em ?? ''),
+        } : null,
         // Sem data de admissão não há mês trabalhado para premiar — é a mesma
         // regra do fechamento de folha, e sem a data nem dá para saber se a
         // experiência já acabou.
         elegivel: dias === 0 && adv === 0 && !emExperiencia && !!admissao
-          && !afastadoMesInteiro.has(id),
+          && !afastadoMesInteiro.has(id) && !marcado,
       }
     })
     .filter(Boolean) as LinhaCaju[]
