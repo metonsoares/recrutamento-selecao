@@ -3,6 +3,7 @@ import { useState, useMemo } from 'react'
 import { ShieldCheck, Users, Activity, CalendarDays, Search, Clock, Globe } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { OnlineUsersPanel, useOnlineUsers } from './online-users-panel'
+import { SecaoRecolhivel } from './secao-recolhivel'
 import { contemBusca } from '@/lib/helpers'
 
 export interface AuditLog {
@@ -138,7 +139,7 @@ export function AuditoriaManager({ logs, names = {} }: Props) {
         <ShieldCheck className="w-6 h-6 text-[#333]" />
         <div>
           <h1 className="text-xl font-bold text-gray-900">Auditoria</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">Atividades executadas pelos usuários da plataforma</p>
+          <p className="text-sm text-muted-foreground mt-0.5">Atividades executadas pelos usuários da plataforma. Toque em um item para abrir.</p>
         </div>
       </div>
 
@@ -173,8 +174,11 @@ export function AuditoriaManager({ logs, names = {} }: Props) {
       <OnlineUsersPanel online={online} />
 
       {/* Utilização por usuário */}
-      <div className="bg-white rounded-xl border p-5">
-        <h2 className="text-sm font-bold text-gray-900 mb-3">Utilização por usuário</h2>
+      <SecaoRecolhivel
+        titulo="Utilização por usuário"
+        icone={<Users className="w-4 h-4 text-muted-foreground" aria-hidden />}
+        resumo="Quantas ações cada pessoa fez e quando foi a última."
+      >
         <div className="space-y-2.5">
           {stats.perUserArr.length === 0 && <p className="text-sm text-muted-foreground">Nenhuma atividade registrada ainda.</p>}
           {stats.perUserArr.map(u => (
@@ -189,50 +193,55 @@ export function AuditoriaManager({ logs, names = {} }: Props) {
             </div>
           ))}
         </div>
-      </div>
+      </SecaoRecolhivel>
 
-      {/* Filtros */}
-      <div className="flex flex-wrap gap-2">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-          <Input className="pl-9" placeholder="Buscar por ação, IP, tela..." value={search} onChange={e => setSearch(e.target.value)} />
+      {/* Atividades recentes: filtros + tabela */}
+      <SecaoRecolhivel
+        titulo="Atividades recentes"
+        icone={<Activity className="w-4 h-4 text-muted-foreground" aria-hidden />}
+        resumo="O que cada usuário fez, com data, hora e IP."
+      >
+        <div className="flex flex-wrap gap-2 mb-3">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input className="pl-9" placeholder="Buscar por ação, IP, tela..." value={search} onChange={e => setSearch(e.target.value)} />
+          </div>
+          <select value={userFilter} onChange={e => setUserFilter(e.target.value)}
+            className="h-9 border border-gray-300 rounded-md px-3 text-sm bg-white min-w-[200px]">
+            <option value="all">Todos os usuários</option>
+            {userOptions.map(u => <option key={u} value={u}>{u}</option>)}
+          </select>
         </div>
-        <select value={userFilter} onChange={e => setUserFilter(e.target.value)}
-          className="h-9 border border-gray-300 rounded-md px-3 text-sm bg-white min-w-[200px]">
-          <option value="all">Todos os usuários</option>
-          {userOptions.map(u => <option key={u} value={u}>{u}</option>)}
-        </select>
-      </div>
 
-      {/* Tabela de atividades */}
-      <div className="bg-white rounded-xl border overflow-hidden">
-        <div className="px-5 py-3 border-b bg-gray-50">
-          <h2 className="text-sm font-bold text-gray-900">Atividades recentes ({filtered.length})</h2>
-        </div>
-        <div className="overflow-auto max-h-[60vh]">
-          <table className="w-full text-sm">
-            <thead className="sticky top-0 z-10 bg-white">
-              <tr className="text-[11px] text-muted-foreground uppercase border-b">
-                <th className="text-left px-4 py-2 font-medium">Data / Hora</th>
-                <th className="text-left px-4 py-2 font-medium">Usuário</th>
-                <th className="text-left px-4 py-2 font-medium">Ação</th>
-                <th className="text-left px-4 py-2 font-medium">IP</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {filtered.map(l => (
-                <tr key={l.id} className="hover:bg-gray-50">
-                  <td className="px-4 py-2 whitespace-nowrap text-gray-600"><span className="inline-flex items-center gap-1"><Clock className="w-3 h-3 text-gray-400" />{fmt(l.created_at)}</span></td>
-                  <td className="px-4 py-2 text-gray-800">{l.user_email || '—'}</td>
-                  <td className="px-4 py-2 text-gray-800">{describeAction(l, names)}</td>
-                  <td className="px-4 py-2 text-gray-500"><span className="inline-flex items-center gap-1"><Globe className="w-3 h-3 text-gray-400" />{l.ip || '—'}</span></td>
+        <p className="text-xs text-muted-foreground mb-2">
+          {filtered.length} {filtered.length === 1 ? 'atividade' : 'atividades'}{filtered.length === 500 && ' (mostrando as 500 mais recentes)'}
+        </p>
+        <div className="rounded-lg border overflow-hidden">
+          <div className="overflow-auto max-h-[60vh]">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 z-10 bg-white">
+                <tr className="text-[11px] text-muted-foreground uppercase border-b">
+                  <th className="text-left px-4 py-2 font-medium">Data / Hora</th>
+                  <th className="text-left px-4 py-2 font-medium">Usuário</th>
+                  <th className="text-left px-4 py-2 font-medium">Ação</th>
+                  <th className="text-left px-4 py-2 font-medium">IP</th>
                 </tr>
-              ))}
-              {filtered.length === 0 && <tr><td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">Nenhuma atividade encontrada.</td></tr>}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filtered.map(l => (
+                  <tr key={l.id} className="hover:bg-gray-50">
+                    <td className="px-4 py-2 whitespace-nowrap text-gray-600"><span className="inline-flex items-center gap-1"><Clock className="w-3 h-3 text-gray-400" />{fmt(l.created_at)}</span></td>
+                    <td className="px-4 py-2 text-gray-800">{l.user_email || '—'}</td>
+                    <td className="px-4 py-2 text-gray-800">{describeAction(l, names)}</td>
+                    <td className="px-4 py-2 text-gray-500"><span className="inline-flex items-center gap-1"><Globe className="w-3 h-3 text-gray-400" />{l.ip || '—'}</span></td>
+                  </tr>
+                ))}
+                {filtered.length === 0 && <tr><td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">Nenhuma atividade encontrada.</td></tr>}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      </SecaoRecolhivel>
     </div>
   )
 }
