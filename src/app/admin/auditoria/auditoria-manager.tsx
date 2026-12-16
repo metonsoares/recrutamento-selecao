@@ -1,135 +1,61 @@
 'use client'
-import { useState, useMemo } from 'react'
+import { useState, useEffect } from 'react'
 import { ShieldCheck, Users, Activity, CalendarDays, Search, Clock, Globe } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { OnlineUsersPanel, useOnlineUsers } from './online-users-panel'
 import { SecaoRecolhivel } from './secao-recolhivel'
-import { contemBusca } from '@/lib/helpers'
+import { rotuloDaAcao } from '@/lib/auditoria-rotulos'
+import type { BuscaAuditoria, LinhaAuditoria, ResumoAuditoria } from '@/lib/auditoria'
 
-export interface AuditLog {
-  id: string
-  user_id: string | null
-  user_email: string | null
-  action: string
-  method: string | null
-  path: string | null
-  ip: string | null
-  created_at: string
-}
-
-interface Props { logs: AuditLog[]; names?: Record<string, string> }
+interface Props { resumo: ResumoAuditoria; inicial: BuscaAuditoria }
 
 function fmt(dt: string) {
   return new Date(dt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' })
 }
 
-/** Descrição detalhada + nome do candidato envolvido (quando houver). */
-function describeAction(l: AuditLog, names: Record<string, string> = {}): string {
-  const label = baseAction(l)
-  const m = (l.path || '').match(/\/(?:candidatos|applications)\/([0-9a-f-]{36})/i)
-  const name = m ? names[m[1].toLowerCase()] : undefined
-  return name ? `${label} — ${name}` : label
+/** Descrição da atividade + nome do candidato envolvido (quando houver). */
+function descrever(l: LinhaAuditoria): string {
+  const rotulo = rotuloDaAcao(l)
+  return l.nome ? `${rotulo} — ${l.nome}` : rotulo
 }
 
-/**
- * Descrição base da atividade, re-derivada de method+path.
- * Funciona também para logs antigos (não depende do texto já gravado).
- * Para navegação (páginas) mantém o rótulo amigável já salvo.
- */
-function baseAction(l: AuditLog): string {
-  const path = l.path || ''
-  const method = (l.method || '').toUpperCase()
-  if (!path.startsWith('/api')) return l.action || 'Atividade'
+const num = (n: number) => n.toLocaleString('pt-BR')
 
-  const verb = method === 'POST' ? 'Criou' : method === 'DELETE' ? 'Removeu' : 'Atualizou'
-
-  const rules: [RegExp, string][] = [
-    [/\/applications\/[^/]+\/status/, 'Alterou o status da candidatura'],
-    [/\/contratos\/[^/]+\/d4sign\/resend/, 'Reenviou o contrato para assinatura (D4Sign)'],
-    [/\/contratos\/[^/]+\/d4sign\/download/, 'Baixou o contrato assinado'],
-    [/\/contratos\/[^/]+\/upload-signed/, 'Anexou o contrato assinado manualmente'],
-    [/\/contratos\/[^/]+\/d4sign/, 'Enviou o contrato para assinatura (D4Sign)'],
-    [/\/contratos\/[^/]+\/prepare/, 'Preparou um contrato'],
-    [/\/contratos\/[^/]+/, method === 'DELETE' ? 'Removeu um contrato' : 'Editou um contrato'],
-    [/\/contratos\b/, 'Criou um contrato'],
-    [/\/candidatos\/[^/]+\/status/, 'Alterou o status do candidato'],
-    [/\/candidatos\/[^/]+\/background-check/, 'Executou Check de Processos (judicial)'],
-    [/\/candidatos\/[^/]+\/auxilios-check/, 'Executou Check de Auxílios (Portal da Transparência)'],
-    [/\/candidatos\/[^/]+\/desligar/, 'Desligou o colaborador'],
-    [/\/candidatos\/[^/]+\/admission-docs/, 'Anexou/atualizou documento da ficha de admissão'],
-    [/\/candidatos\/[^/]+\/(company-docs|company-files)/, 'Anexou/atualizou documento da empresa'],
-    [/\/candidatos\/[^/]+\/notify-recruiter/, 'Notificou o recrutador via WhatsApp'],
-    [/\/candidatos\/[^/]+\/warnings/, method === 'DELETE' ? 'Removeu uma advertência' : 'Registrou uma advertência'],
-    [/\/candidatos\/[^/]+\/vacations/, method === 'DELETE' ? 'Removeu um registro de férias' : 'Registrou férias'],
-    [/\/candidatos\/[^/]+\/(medical-certificates|atestados)/, method === 'DELETE' ? 'Removeu um atestado' : 'Registrou um atestado'],
-    [/\/candidatos\/[^/]+\/(employee-files|recibos|payroll)/, 'Gerenciou arquivos do colaborador (recibos/contracheques)'],
-    [/\/candidatos\/[^/]+\/(bank|dados-bancarios)/, 'Atualizou os dados bancários'],
-    [/\/candidatos\/[^/]+\/climate-assignments/, 'Enviou/atualizou pesquisa de clima do colaborador'],
-    [/\/candidatos\/[^/]+\/records/, 'Atualizou registros do colaborador'],
-    [/\/candidatos\/[^/]+$/, method === 'DELETE' ? 'Excluiu o candidato' : 'Editou os dados do candidato (contato/CPF)'],
-    [/\/doc-requests|\/solicitar/, 'Solicitou documento via WhatsApp'],
-    [/\/ai\/analyze-candidate/, 'Rodou a análise de IA do candidato'],
-    [/\/ai\/search-curriculos/, 'Buscou currículos com IA'],
-    [/\/ai\/improve-text/, 'Ajustou um texto com IA'],
-    [/\/ai\//, 'Alterou configuração de IA'],
-    [/\/climate-surveys\/[^/]+\/responses\//, 'Removeu uma resposta de pesquisa de clima'],
-    [/\/climate-surveys\/[^/]+/, method === 'DELETE' ? 'Removeu uma pesquisa de clima' : 'Editou uma pesquisa de clima'],
-    [/\/climate-surveys/, 'Criou uma pesquisa de clima'],
-    [/\/(interview-invite|invite-interview)/, 'Enviou convite de entrevista'],
-    [/\/interviews\/locations/, 'Configurou locais de entrevista'],
-    [/\/interviews\/interviewers/, 'Configurou entrevistadores'],
-    [/\/interviews/, 'Atualizou agendamento de entrevista'],
-    [/\/system-users\/[^/]+/, method === 'DELETE' ? 'Removeu um usuário' : method === 'PATCH' ? 'Redefiniu a senha de um usuário' : 'Editou um usuário'],
-    [/\/system-users/, 'Cadastrou um usuário'],
-    [/\/(jobs|vagas)/, verb === 'Criou' ? 'Criou uma vaga' : verb === 'Removeu' ? 'Removeu uma vaga' : 'Editou uma vaga'],
-    [/\/integrations/, 'Configurou uma integração'],
-    [/\/(templates|documentos-empresa)/, 'Gerenciou modelos/documentos da empresa'],
-    [/\/zapi/, 'Alterou configuração de WhatsApp (Z-API, desativada em 10/11/2026)'],
-    [/\/(companies|empresa)/, 'Atualizou dados/cultura da empresa'],
-    [/\/kanban/, 'Configurou colunas do Kanban'],
-    [/\/(form-questions|sections|secoes|formulario)/, 'Editou o formulário / seções'],
-  ]
-  for (const [re, label] of rules) if (re.test(path)) return label
-
-  // Fallback: verbo + recurso (sem o prefixo e sem UUIDs)
-  const resource = path.replace(/^\/api\/admin\//, '').replace(/\/[0-9a-f-]{36}/gi, '').replace(/\/+$/, '')
-  return `${verb}: ${resource || path}`
-}
-
-export function AuditoriaManager({ logs, names = {} }: Props) {
+export function AuditoriaManager({ resumo, inicial }: Props) {
   const [userFilter, setUserFilter] = useState('all')
   const [search, setSearch] = useState('')
+  const termo = search.trim()
+  const semFiltro = userFilter === 'all' && termo === ''
+  const chave = JSON.stringify([userFilter, termo])
 
-  const todayStr = new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+  // A busca roda no servidor, sobre o histórico inteiro. `chave` diz a que
+  // filtro a resposta pertence: enquanto não bate com o atual, está buscando.
+  const [resposta, setResposta] = useState<{ chave: string; busca: BuscaAuditoria | null } | null>(null)
+  useEffect(() => {
+    if (semFiltro) return
+    const ctrl = new AbortController()
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/admin/auditoria', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ usuario: userFilter === 'all' ? null : userFilter, termo }),
+          signal: ctrl.signal,
+        })
+        const d = await res.json().catch(() => null)
+        setResposta({ chave, busca: res.ok ? d as BuscaAuditoria : null })
+      } catch {
+        if (!ctrl.signal.aborted) setResposta({ chave, busca: null })
+      }
+    }, 350)
+    return () => { clearTimeout(t); ctrl.abort() }
+  }, [chave, semFiltro, userFilter, termo])
 
-  const stats = useMemo(() => {
-    const users = new Set<string>()
-    let today = 0
-    const perUser = new Map<string, { email: string; count: number; last: string }>()
-    for (const l of logs) {
-      const email = l.user_email || 'desconhecido'
-      users.add(email)
-      if (new Date(l.created_at).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) === todayStr) today++
-      const cur = perUser.get(email)
-      if (!cur) perUser.set(email, { email, count: 1, last: l.created_at })
-      else { cur.count++; if (l.created_at > cur.last) cur.last = l.created_at }
-    }
-    const perUserArr = Array.from(perUser.values()).sort((a, b) => b.count - a.count)
-    return { total: logs.length, users: users.size, today, perUserArr, max: perUserArr[0]?.count || 1 }
-  }, [logs, todayStr])
-
-  const userOptions = useMemo(() => Array.from(new Set(logs.map(l => l.user_email || 'desconhecido'))).sort(), [logs])
-
-  const filtered = useMemo(() => logs.filter(l => {
-    if (userFilter !== 'all' && (l.user_email || 'desconhecido') !== userFilter) return false
-    if (search.trim()) {
-      return contemBusca(
-        [describeAction(l, names), l.user_email, l.ip, l.path].filter(Boolean).join(' '),
-        search,
-      )
-    }
-    return true
-  }).slice(0, 500), [logs, userFilter, search, names])
+  const buscando = !semFiltro && resposta?.chave !== chave
+  const erro = !semFiltro && !buscando && !resposta?.busca
+  const atual = semFiltro ? inicial : resposta?.busca ?? null
+  const linhas = atual?.linhas ?? []
+  const maxPorUsuario = resumo.usuarios[0]?.total || 1
 
   const online = useOnlineUsers()
 
@@ -148,17 +74,17 @@ export function AuditoriaManager({ logs, names = {} }: Props) {
         <div className="rounded-xl border bg-white p-4">
           <Activity className="w-4 h-4 text-muted-foreground mb-1" />
           <p className="text-[11px] uppercase text-muted-foreground">Eventos registrados</p>
-          <p className="text-2xl font-bold">{stats.total}</p>
+          <p className="text-2xl font-bold">{num(resumo.total)}</p>
         </div>
         <div className="rounded-xl border bg-white p-4">
           <CalendarDays className="w-4 h-4 text-muted-foreground mb-1" />
           <p className="text-[11px] uppercase text-muted-foreground">Eventos hoje</p>
-          <p className="text-2xl font-bold">{stats.today}</p>
+          <p className="text-2xl font-bold">{num(resumo.hoje)}</p>
         </div>
         <div className="rounded-xl border bg-white p-4">
           <Users className="w-4 h-4 text-muted-foreground mb-1" />
-          <p className="text-[11px] uppercase text-muted-foreground">Usuários ativos</p>
-          <p className="text-2xl font-bold">{stats.users}</p>
+          <p className="text-[11px] uppercase text-muted-foreground">Usuários com atividade</p>
+          <p className="text-2xl font-bold">{num(resumo.usuarios.length)}</p>
         </div>
         <div className="rounded-xl border bg-white p-4">
           <span className="relative flex h-3.5 w-3.5 mb-1">
@@ -177,18 +103,20 @@ export function AuditoriaManager({ logs, names = {} }: Props) {
       <SecaoRecolhivel
         titulo="Utilização por usuário"
         icone={<Users className="w-4 h-4 text-muted-foreground" aria-hidden />}
-        resumo="Quantas ações cada pessoa fez e quando foi a última."
+        resumo={resumo.desde
+          ? `Todas as ações de cada pessoa, desde ${fmt(resumo.desde).slice(0, 10)}.`
+          : 'Quantas ações cada pessoa fez e quando foi a última.'}
       >
         <div className="space-y-2.5">
-          {stats.perUserArr.length === 0 && <p className="text-sm text-muted-foreground">Nenhuma atividade registrada ainda.</p>}
-          {stats.perUserArr.map(u => (
+          {resumo.usuarios.length === 0 && <p className="text-sm text-muted-foreground">Nenhuma atividade registrada ainda.</p>}
+          {resumo.usuarios.map(u => (
             <div key={u.email}>
               <div className="flex items-center justify-between gap-2 mb-1 text-sm">
                 <span className="text-gray-700 truncate">{u.email}</span>
-                <span className="text-muted-foreground shrink-0">{u.count} ações · último: {fmt(u.last)}</span>
+                <span className="text-muted-foreground shrink-0">{num(u.total)} {u.total === 1 ? 'ação' : 'ações'} · último: {fmt(u.ultimo)}</span>
               </div>
               <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.round((u.count / stats.max) * 100)}%` }} />
+                <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.round((u.total / maxPorUsuario) * 100)}%` }} />
               </div>
             </div>
           ))}
@@ -199,24 +127,29 @@ export function AuditoriaManager({ logs, names = {} }: Props) {
       <SecaoRecolhivel
         titulo="Atividades recentes"
         icone={<Activity className="w-4 h-4 text-muted-foreground" aria-hidden />}
-        resumo="O que cada usuário fez, com data, hora e IP."
+        resumo="O que cada usuário fez, com data, hora e IP. A busca procura no histórico inteiro."
       >
         <div className="flex flex-wrap gap-2 mb-3">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input className="pl-9" placeholder="Buscar por ação, IP, tela..." value={search} onChange={e => setSearch(e.target.value)} />
+            <Input className="pl-9" placeholder="Buscar por ação, nome, e-mail, IP ou tela..." value={search} onChange={e => setSearch(e.target.value)} />
           </div>
           <select value={userFilter} onChange={e => setUserFilter(e.target.value)}
             className="h-9 border border-gray-300 rounded-md px-3 text-sm bg-white min-w-[200px]">
             <option value="all">Todos os usuários</option>
-            {userOptions.map(u => <option key={u} value={u}>{u}</option>)}
+            {[...resumo.usuarios].sort((a, b) => a.email.localeCompare(b.email)).map(u => (
+              <option key={u.email} value={u.email}>{u.email}</option>
+            ))}
           </select>
         </div>
 
-        <p className="text-xs text-muted-foreground mb-2">
-          {filtered.length} {filtered.length === 1 ? 'atividade' : 'atividades'}{filtered.length === 500 && ' (mostrando as 500 mais recentes)'}
+        <p className="text-xs text-muted-foreground mb-2" aria-live="polite">
+          {buscando ? 'Buscando no histórico…'
+            : erro ? <span className="text-red-600">Não foi possível buscar. Tente novamente.</span>
+              : atual && `${num(atual.total)} ${atual.total === 1 ? 'atividade' : 'atividades'}${
+                atual.total > linhas.length ? ` (mostrando as ${num(linhas.length)} mais recentes)` : ''}`}
         </p>
-        <div className="rounded-lg border overflow-hidden">
+        <div className={`rounded-lg border overflow-hidden transition-opacity ${buscando ? 'opacity-50' : ''}`}>
           <div className="overflow-auto max-h-[60vh]">
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-white">
@@ -228,15 +161,15 @@ export function AuditoriaManager({ logs, names = {} }: Props) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filtered.map(l => (
+                {linhas.map(l => (
                   <tr key={l.id} className="hover:bg-gray-50">
                     <td className="px-4 py-2 whitespace-nowrap text-gray-600"><span className="inline-flex items-center gap-1"><Clock className="w-3 h-3 text-gray-400" />{fmt(l.created_at)}</span></td>
                     <td className="px-4 py-2 text-gray-800">{l.user_email || '—'}</td>
-                    <td className="px-4 py-2 text-gray-800">{describeAction(l, names)}</td>
+                    <td className="px-4 py-2 text-gray-800">{descrever(l)}</td>
                     <td className="px-4 py-2 text-gray-500"><span className="inline-flex items-center gap-1"><Globe className="w-3 h-3 text-gray-400" />{l.ip || '—'}</span></td>
                   </tr>
                 ))}
-                {filtered.length === 0 && <tr><td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">Nenhuma atividade encontrada.</td></tr>}
+                {linhas.length === 0 && !buscando && !erro && <tr><td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">Nenhuma atividade encontrada.</td></tr>}
               </tbody>
             </table>
           </div>
