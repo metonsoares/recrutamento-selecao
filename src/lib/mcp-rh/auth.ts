@@ -61,3 +61,64 @@ export async function autorizarMcp(authorization: string | null): Promise<Contex
     empresas: Array.isArray(ctx.empresas_rh) && ctx.empresas_rh.length > 0 ? ctx.empresas_rh : null,
   }
 }
+
+export interface AutorizacaoEspelho {
+  cnpj: string
+  /** "AAAA-MM" */
+  competencia: string
+  /** A aprovação vale só para este arquivo. */
+  sha256: string
+  /** Alguém abriu o PDF e conferiu pessoa, unidade e mês. */
+  conferencia_manual: boolean
+}
+
+/**
+ * Este espelho está na lista aprovada pelo master, para a conta deste token?
+ * Pergunta ao Portal (RPC mcp_espelho_autorizado, com o próprio token). `null`
+ * = não liberado; 'falha' = o Portal não respondeu (quem chama deve recusar).
+ */
+export async function autorizacaoDoEspelho(
+  authorization: string | null, funcionarioId: string, documentoId: string,
+): Promise<AutorizacaoEspelho | null | 'falha'> {
+  const r = await comTimeout(`${PORTAL_URL}/rest/v1/rpc/mcp_espelho_autorizado`, {
+    method: 'POST',
+    headers: { apikey: PORTAL_KEY, Authorization: authorization ?? '', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ p_funcionario_id: funcionarioId, p_documento_id: documentoId }),
+  }).catch(() => null)
+  if (!r || !r.ok) return 'falha'
+  const a = await r.json().catch(() => 'falha') as Partial<AutorizacaoEspelho> | null | 'falha'
+  if (a === 'falha' || a === null) return a
+  if (typeof a.cnpj !== 'string' || typeof a.competencia !== 'string' || typeof a.sha256 !== 'string') return null
+  return {
+    cnpj: a.cnpj,
+    competencia: a.competencia,
+    sha256: a.sha256,
+    conferencia_manual: a.conferencia_manual === true,
+  }
+}
+
+/**
+ * Grava na auditoria do Portal a entrega (que só pode sair se isto devolver
+ * 'ok') ou a recusa. Fica aqui, e não só no bdt-mcp, para valer também quando
+ * alguém chama a ponte direto com o token da conta. O limite diário é contado
+ * lá, na mesma transação. `null` = o Portal não gravou.
+ */
+export async function registrarEspelho(
+  authorization: string | null,
+  r: {
+    funcionarioId: string; documentoId: string; entrega: boolean; status: 'ok' | 'negado' | 'erro'
+    motivo?: string; evidencia?: string; sha256?: string; bytes?: number
+  },
+): Promise<'ok' | 'limite' | 'negado' | null> {
+  const res = await comTimeout(`${PORTAL_URL}/rest/v1/rpc/mcp_espelho_registrar`, {
+    method: 'POST',
+    headers: { apikey: PORTAL_KEY, Authorization: authorization ?? '', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      p_funcionario_id: r.funcionarioId, p_documento_id: r.documentoId, p_entrega: r.entrega, p_status: r.status,
+      p_motivo: r.motivo ?? null, p_evidencia: r.evidencia ?? null, p_sha256: r.sha256 ?? null, p_bytes: r.bytes ?? null,
+    }),
+  }).catch(() => null)
+  if (!res || !res.ok) return null
+  const v = await res.json().catch(() => null)
+  return v === 'ok' || v === 'limite' || v === 'negado' ? v : null
+}
