@@ -53,6 +53,8 @@ function diasDeAfastamento(a: Absence): number {
 interface Props {
   candidateId: string
   admissionDate: string | null
+  /** Admitido de novo: férias e faltas de antes desta data são do contrato encerrado. */
+  contratoDesde?: string | null
   initialVacations: Vacation[]
   initialAbsences: Absence[]
 }
@@ -334,7 +336,7 @@ function PeriodRow({ label, value }: { label: string; value: string | null }) {
 
 // ─── Componente principal ─────────────────────────────────────────────────────
 
-export function FeriasTab({ candidateId, admissionDate, initialVacations, initialAbsences }: Props) {
+export function FeriasTab({ candidateId, admissionDate, contratoDesde = null, initialVacations, initialAbsences }: Props) {
   const [vacations, setVacations] = useState<Vacation[]>(initialVacations)
   const [absences, setAbsences] = useState<Absence[]>(initialAbsences)
   const [drawer, setDrawer] = useState<'solicitar' | 'historico' | 'editar' | null>(null)
@@ -348,11 +350,13 @@ export function FeriasTab({ candidateId, admissionDate, initialVacations, initia
 
   // ── Descontos por faltas (CLT Art. 130) ───────────────────────────────────
   const faltasInjustificadas = useMemo(
-    () => absences.filter(a => a.kind === 'injustificada').reduce((s, a) => s + (a.days || 0), 0),
-    [absences])
+    () => absences.filter(a => a.kind === 'injustificada' && (!contratoDesde || a.absence_date >= contratoDesde))
+      .reduce((s, a) => s + (a.days || 0), 0),
+    [absences, contratoDesde])
   const diasAfastamento = useMemo(
-    () => absences.filter(a => a.kind === 'afastamento').reduce((s, a) => s + diasDeAfastamento(a), 0),
-    [absences])
+    () => absences.filter(a => a.kind === 'afastamento' && (!contratoDesde || a.absence_date >= contratoDesde))
+      .reduce((s, a) => s + diasDeAfastamento(a), 0),
+    [absences, contratoDesde])
   const descontoFaltas = descontoPorFaltas(faltasInjustificadas)
   const descontoAfastamento = diasAfastamento > 180 ? 30 : 0
   const totalDesconto = descontoFaltas + descontoAfastamento
@@ -367,7 +371,9 @@ export function FeriasTab({ candidateId, admissionDate, initialVacations, initia
     const monthsWorked = diffMonths(adm, now)
     const periodos = Math.max(0, Math.floor(monthsWorked / 12))
     const totalDireito = periodos * TOTAL_DIAS_PERIODO
-    const usados = vacations.reduce((sum, v) => sum + (v.days || 0) + (v.abono_days || 0), 0)
+    const usados = vacations
+      .filter(v => !contratoDesde || v.start_date >= contratoDesde)
+      .reduce((sum, v) => sum + (v.days || 0) + (v.abono_days || 0), 0)
     const disponivel = Math.max(0, totalDireito - usados - totalDesconto)
 
     // Período aquisitivo concluído mais recente
@@ -386,7 +392,7 @@ export function FeriasTab({ candidateId, admissionDate, initialVacations, initia
     }
 
     return { periodos, totalDireito, usados, disponivel, limite, aquisitivo }
-  }, [admissionDate, vacations, totalDesconto])
+  }, [admissionDate, contratoDesde, vacations, totalDesconto])
 
   const periodInfo = {
     admission: admissionDate ? formatDate(admissionDate) : null,

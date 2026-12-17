@@ -3,7 +3,7 @@ import { requireAnyRole } from '@/lib/auth-guard'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { mesPadraoFolha, fimDoMes, competenciaValida } from '@/lib/competencia'
 import { LANCAMENTOS, tipoValido } from '@/lib/folha-lancamentos'
-import { fichaDaCompetencia } from '@/lib/ficha-competencia'
+import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/lib/ficha-competencia'
 import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { portalBridge } from '@/lib/portal-bridge'
 import { sincronizarItensDoAppAvarias } from '@/lib/sincronizar-itens-avaria'
@@ -101,6 +101,7 @@ export default async function LancamentosPage({
       // A ficha do MÊS, não a de hoje: quem foi transferido de empresa tem
       // ficha nova (empresa nova, admissão nova) e sumiria dos meses anteriores.
       const af = fichaDaCompetencia(a, fim)
+      if (foraDaCompetencia(a, fim)) return null
 
       // Sem data de admissão a pessoa ainda está em contratação: não há mês
       // trabalhado para fechar. E quem foi admitido DEPOIS do mês também não
@@ -124,7 +125,7 @@ export default async function LancamentosPage({
         cargo: String(af?.function_title ?? '').trim() || null,
         empresa_id: empresaId || null,
         empresa: empresaPorId.get(empresaId) ?? null,
-        vinculo: a.status === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
+        vinculo: vinculoDaCompetencia(a, fim) === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
         // Salário em vigor no mês ("1.892,34"): base dos percentuais.
         salario: salarioVigente(
           String(af?.salary ?? '').trim() || null,

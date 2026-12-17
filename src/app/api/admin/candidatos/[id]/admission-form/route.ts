@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
+import { contratoTrocou, ERRO_CONTRATO_TROCOU } from '@/lib/contrato-vigente'
 import { requirePermissionApi } from '@/lib/auth-guard'
 
 export async function PUT(
@@ -17,12 +18,15 @@ export async function PUT(
     // Atualiza admission_form na candidatura mais recente
     const { data: app } = await supabase
       .from('applications')
-      .select('id, contract_data')
+      .select('id, contract_data, admission_form_history')
       .eq('candidate_id', candidateId)
       .eq('is_latest', true)
       .maybeSingle()
 
     if (!app) return NextResponse.json({ error: 'Candidatura não encontrada.' }, { status: 404 })
+    if (contratoTrocou(req, app.admission_form_history)) {
+      return NextResponse.json({ error: ERRO_CONTRATO_TROCOU }, { status: 409 })
+    }
 
     /**
      * A FUNÇÃO tem dono: a "Mudança de função". Quem já teve promoção não

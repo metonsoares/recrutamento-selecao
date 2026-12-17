@@ -19,6 +19,7 @@ import { NotifyRecruiterButton } from './notify-recruiter-button'
 import { FichaAdmissaoForm, AdmissionFormData, CandidateAddress, CompanyOption } from './ficha-admissao/ficha-admissao-form'
 import { contatosDeEmergencia } from '@/lib/contatos-emergencia'
 import { DocumentosTab } from './documentos-tab'
+import { marcaDoContrato } from '@/lib/contrato-vigente'
 import { AdvertenciasTab } from './advertencias-tab'
 import { DadosBancariosTab, BankData } from './dados-bancarios-tab'
 import { ResumoColaborador } from './resumo-colaborador'
@@ -43,6 +44,10 @@ import { ContratosTab, ContractItem } from './contratos-tab'
 import { SalaryRaisesPanel, SalaryRaise } from './salary-raises-panel'
 import { RoleChangesPanel, RoleChange } from './role-changes-panel'
 import { TransferCompanySection, ArchivedFicha } from './ficha-transfer'
+import { AdmitirNovamente, ContratoEncerrado, type ContextoNovaAdmissao } from './nova-admissao'
+import {
+  arquivosDoContratoAnterior, contratosEncerrados, eventosDeContratosEncerrados, quemPediu, type FichaArquivada,
+} from '@/lib/contrato-anterior'
 import { FileDown, Globe, AlertTriangle, RefreshCw, Clock } from 'lucide-react'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -239,10 +244,15 @@ export default async function CandidatePage({
   const admissionForm = (latestApp?.admission_form as AdmissionFormData | null) ?? null
   const salaryRaises = (salaryRaisesData || []) as SalaryRaise[]
   const roleChanges = (roleChangesData || []) as RoleChange[]
-  // Fichas arquivadas por "Transferir de empresa" (mais antiga primeiro no array)
+  // Fichas arquivadas por "Transferir de empresa" ou por nova admissão (mais antiga primeiro)
   const admissionFormHistory = (Array.isArray(latestApp?.admission_form_history)
     ? latestApp!.admission_form_history
-    : []) as (AdmissionFormData & { arquivada_em?: string })[]
+    : []) as (AdmissionFormData & Pick<FichaArquivada, 'arquivada_em' | 'transferida_em' | 'desligada_em' | 'desligamento' | 'contrato_anterior'>)[]
+  const encerrados = contratosEncerrados(latestApp?.admission_form_history)
+  const nomeEmpresa = (companyId?: string | null) => {
+    const c = fichaCompanies.find(x => x.id === companyId)
+    return c?.apelido || c?.razao_social || null
+  }
   // Empresa contratante definida em "Dados para contrato" — puxada como padrão na Ficha de Admissão
   const contractCompanyId = ((latestApp?.contract_data as ContractData | null)?.company_id) || ''
   const companyDocs = (latestApp?.company_docs as Record<string, unknown> | null) ?? null
@@ -289,12 +299,19 @@ export default async function CandidatePage({
   const timeline: { date: string; label: string; type: string }[] = [
     { date: candidate.created_at as string, label: 'Cadastro no sistema', type: 'cadastro' },
   ]
-  if (admForm?.admission_date) timeline.push({ date: admForm.admission_date, label: 'Admissão / contratação', type: 'admissao' })
+  timeline.push(...eventosDeContratosEncerrados(
+    latestApp?.admission_form_history, admissionForm?.selected_company_id, nomeEmpresa,
+  ))
+  const novasAdmissoes = new Set(encerrados.map(h => h.transferida_em))
+  if (admForm?.admission_date && !novasAdmissoes.has(admForm.admission_date)) timeline.push({ date: admForm.admission_date, label: 'Admissão / contratação', type: 'admissao' })
   for (const v of vacationsData || []) timeline.push({ date: v.start_date, label: `Férias (${v.days} dia${v.days !== 1 ? 's' : ''})`, type: 'ferias' })
   for (const a of absencesData || []) timeline.push({ date: a.absence_date, label: a.kind === 'afastamento' ? `Afastamento (${a.days} dia${a.days !== 1 ? 's' : ''})` : 'Falta', type: 'falta' })
   for (const w of warningsData || []) timeline.push({ date: w.occurred_at, label: `Advertência${w.reason ? ': ' + String(w.reason).slice(0, 50) : ''}`, type: 'advertencia' })
   for (const c of certificatesData || []) timeline.push({ date: c.certificate_date, label: `Atestado${c.comment ? ': ' + String(c.comment).slice(0, 50) : ''}`, type: 'atestado' })
-  for (const r of salaryRaises) timeline.push({ date: r.raise_date, label: `Aumento de salário: ${fmtBRL(Number(r.new_value))}`, type: 'aumento' })
+  for (const r of salaryRaises) {
+    const rotulo = novasAdmissoes.has(r.raise_date) ? 'Salário na nova admissão' : 'Aumento de salário'
+    timeline.push({ date: r.raise_date, label: `${rotulo}: ${fmtBRL(Number(r.new_value))}`, type: 'aumento' })
+  }
   for (const c of roleChanges) {
     timeline.push({
       date: c.change_date,
@@ -307,13 +324,10 @@ export default async function CandidatePage({
   // Transferências de empresa: cada ficha arquivada é uma troca de empresa, e a
   // empresa de destino é a da ficha seguinte (a última aponta para a ativa).
   admissionFormHistory.forEach((h, i) => {
-    const quando = (h as { transferida_em?: string }).transferida_em
+    if (h.desligada_em) return // contrato encerrado já entrou acima
+    const quando = h.transferida_em
       || (h.arquivada_em ? String(h.arquivada_em).slice(0, 10) : '')
     if (!quando) return
-    const nomeEmpresa = (companyId?: string) => {
-      const c = fichaCompanies.find(x => x.id === companyId)
-      return c?.apelido || c?.razao_social || null
-    }
     const de = nomeEmpresa(h.selected_company_id)
     const para = nomeEmpresa(
       admissionFormHistory[i + 1]?.selected_company_id ?? admissionForm?.selected_company_id,
@@ -506,8 +520,26 @@ export default async function CandidatePage({
     address: parsedAddress,
   }
 
+  // Muda quando há nova admissão: vai junto em cada gravação e, como `key`,
+  // remonta as abas para nenhuma ficar com os dados do contrato anterior.
+  const marcaContrato = marcaDoContrato(latestApp?.admission_form_history)
+  // Dia do desligamento registrado (em São Paulo; o banco guarda em UTC).
+  const diaDaSaida = latestApp?.terminated_at
+    ? new Date(String(latestApp.terminated_at)).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
+    : null
+  const contextoAdmissao: ContextoNovaAdmissao = {
+    companies: fichaCompanies,
+    cargos,
+    empresaAtualId: admissionForm?.selected_company_id || contractCompanyId,
+    funcaoAtual: admissionForm?.function_title ?? '',
+    salarioAtual: (() => {
+      const digitos = (salarioVigente(admissionForm?.salary || null, salaryRaises, dataPura(new Date())) ?? '').replace(/\D/g, '')
+      return digitos ? fmtBRL(Number(digitos) / 100) : ''
+    })(),
+  }
+
   return (
-    <div className="p-4 sm:p-6 space-y-5 max-w-5xl mx-auto">
+    <div className="p-4 sm:p-6 space-y-5 max-w-5xl mx-auto" data-contrato-vigente={marcaContrato}>
 
       {/* ── Back button — volta para a página anterior (lista de onde veio) ── */}
       <BackButton status={currentStatus} />
@@ -624,24 +656,44 @@ export default async function CandidatePage({
           {admissionFormHistory.length > 0 && (
             <div className="space-y-2">
               <p className="max-w-3xl text-[11px] font-bold uppercase tracking-wide text-gray-400 px-1">
-                Dados anteriores (antes da transferência)
+                {encerrados.length > 0 ? 'Contratos e fichas anteriores' : 'Dados anteriores (antes da transferência)'}
               </p>
               {[...admissionFormHistory].reverse().map((h, i) => {
                 const comp = fichaCompanies.find(c => c.id === h.selected_company_id)
                 const compLabel = comp?.razao_social || comp?.apelido || 'Empresa não informada'
+                // O form é componente de tela: não precisa receber os anexos do
+                // contrato inteiro, que já vão resolvidos em ContratoEncerrado.
+                const { contrato_anterior: _anexos, desligamento, ...fichaAntiga } = h
+                void _anexos
                 return (
                   <ArchivedFicha
                     key={`${h.arquivada_em ?? 'ficha'}-${i}`}
-                    title={`Ficha anterior — ${compLabel}`}
-                    subtitle={h.arquivada_em ? `Arquivada em ${formatDateTime(h.arquivada_em)}` : undefined}
+                    title={h.desligada_em ? `Contrato encerrado — ${comp?.apelido || compLabel}` : `Ficha anterior — ${compLabel}`}
+                    subtitle={h.desligada_em
+                      ? `${h.admission_date ? `${dataBr(h.admission_date)} a ` : 'Até '}${dataBr(h.desligada_em)}`
+                      : h.arquivada_em ? `Arquivada em ${formatDateTime(h.arquivada_em)}` : undefined}
                     candidateId={id}
-                    arquivadaEm={h.arquivada_em}
+                    arquivadaEm={h.desligada_em ? undefined : h.arquivada_em}
                   >
+                    {h.desligada_em && h.arquivada_em && (
+                      <ContratoEncerrado
+                        candidateId={id}
+                        arquivadaEm={h.arquivada_em}
+                        podeAnexar={podeDesligar}
+                        arquivos={arquivosDoContratoAnterior(h as unknown as FichaArquivada)}
+                        resumo={[
+                          ['Desligamento', `${dataBr(h.desligada_em)}${quemPediu(desligamento?.requester) ? `, ${quemPediu(desligamento?.requester)}` : ''}`],
+                          ...(desligamento?.aviso_previo ? [['Aviso prévio', 'Trabalhado'] as [string, string]] : []),
+                          ['Admissão nesse contrato', h.admission_date ? dataBr(h.admission_date) : 'Não informada'],
+                          ['Função', h.function_title || 'Não informada'],
+                        ]}
+                      />
+                    )}
                     <FichaAdmissaoForm
                       candidate={fichaCandidate}
                       jobTitle={jobTitle}
                       companyName={brand?.company_name ?? null}
-                      initialData={h}
+                      initialData={fichaAntiga}
                       companies={fichaCompanies}
                       cargos={cargos}
                       readOnly
@@ -654,6 +706,7 @@ export default async function CandidatePage({
 
           {/* Ficha ativa (editável) */}
           <FichaAdmissaoForm
+            key={marcaContrato}
             candidate={fichaCandidate}
             jobTitle={jobTitle}
             companyName={brand?.company_name ?? null}
@@ -670,6 +723,7 @@ export default async function CandidatePage({
       {/* ── Aba: Dados para contrato ── */}
       {activeTab === 'contrato' && showContract && (
         <DadosContratoTab
+          key={marcaContrato}
           candidateId={id}
           fullName={formatName(candidate.full_name)}
           cpf={cpf !== '—' ? cpf : ((candidate.cpf as string | null) ?? null)}
@@ -683,6 +737,7 @@ export default async function CandidatePage({
       {/* ── Aba: Documentos ── */}
       {activeTab === 'documentos' && showDocumentos && (
         <DocumentosTab
+          key={marcaContrato}
           candidateId={id}
           initialDocs={companyDocs}
           showDesligamento={isDesligado}
@@ -744,6 +799,7 @@ export default async function CandidatePage({
       {/* ── Aba: ASOs ── */}
       {activeTab === 'asos' && showAso && (
         <AsosTab
+          key={marcaContrato}
           candidateId={id}
           isDesligado={isDesligado}
           initialData={(latestApp?.aso_data as AsoData | null) ?? null}
@@ -764,6 +820,7 @@ export default async function CandidatePage({
         <FeriasTab
           candidateId={id}
           admissionDate={admissionForm?.admission_date || null}
+          contratoDesde={encerrados[encerrados.length - 1]?.transferida_em ?? null}
           initialVacations={vacationsData || []}
           initialAbsences={absencesData || []}
         />
@@ -1097,7 +1154,12 @@ export default async function CandidatePage({
 
       {/* ── Desligar funcionário (rodapé) ── */}
       {podeDesligar && ['contratado', 'aprovado'].includes(currentStatus) && (
-        <DesligarFuncionarioButton candidateId={id} applicationId={latestApp?.id} />
+        <DesligarFuncionarioButton candidateId={id} applicationId={latestApp?.id} admissao={contextoAdmissao} />
+      )}
+
+      {/* Já desligado: voltar para outra empresa do grupo. */}
+      {podeDesligar && currentStatus === 'desligado' && (
+        <AdmitirNovamente candidateId={id} ctx={contextoAdmissao} saida={diaDaSaida} />
       )}
 
       {/* Desligado, ou em aviso: a carta pode chegar depois do registro. */}

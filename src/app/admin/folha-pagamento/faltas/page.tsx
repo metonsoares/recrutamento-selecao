@@ -1,8 +1,9 @@
 import { requireAnyRole } from '@/lib/auth-guard'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { mesPadraoFolha } from '@/lib/competencia'
-import { fichaDaCompetencia } from '@/lib/ficha-competencia'
+import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/lib/ficha-competencia'
 import { somarDias } from '@/lib/aviso-previo'
+import { contratosEncerrados } from '@/lib/contrato-anterior'
 import { FaltasClient, LinhaFalta, EmpresaOpcao } from './faltas-client'
 
 export const dynamic = 'force-dynamic'
@@ -121,6 +122,7 @@ export default async function FaltasPage({
       const empresaId = String(af?.selected_company_id ?? '')
       const id = a.candidate_id as string
       const reg = porCandidato.get(id)
+      if (!reg && foraDaCompetencia(a, fim)) return null
 
       // Quem já foi desligado só aparece no mês em que tem falta lançada (ou
       // se o desligamento é posterior à competência): a lista é de quem está
@@ -133,6 +135,11 @@ export default async function FaltasPage({
         if (!reg && !aindaNoMes) return null
         if (aindaNoMes && saida < fim) posSaida = diasEntre(somarDias(saida, 1), fim)
       }
+      // Entre a saída de uma empresa e a admissão na outra também não se trabalha.
+      for (const h of contratosEncerrados(a.admission_form_history)) {
+        if (!h.transferida_em) continue
+        posSaida.push(...diasEntre(somarDias(h.desligada_em!, 1), somarDias(h.transferida_em, -1)))
+      }
 
       return {
         candidate_id: id,
@@ -141,7 +148,7 @@ export default async function FaltasPage({
         cargo: String(af?.function_title ?? '').trim() || null,
         empresa_id: empresaId || null,
         empresa: empresaPorId.get(empresaId) ?? null,
-        vinculo: a.status === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
+        vinculo: vinculoDaCompetencia(a, fim) === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
         desligado: a.status === 'desligado',
         dias: reg?.dias ?? 0,
         registros: reg?.registros ?? 0,

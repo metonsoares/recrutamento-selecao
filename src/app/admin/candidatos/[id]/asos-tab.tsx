@@ -4,6 +4,7 @@ import {
   Loader2, Save, CheckCircle2, AlertCircle, Plus, Trash2, Upload, FileText, X,
   Stethoscope, CalendarClock, Activity,
 } from 'lucide-react'
+import { cabecalhoDoContrato } from '@/lib/contrato-vigente'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { formatDate } from '@/lib/helpers'
@@ -94,7 +95,7 @@ export function AsosTab({ candidateId, isDesligado, initialData, admissionalFile
     setSaving(true)
     try {
       const res = await fetch(`/api/admin/candidatos/${candidateId}/aso-data`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form),
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...cabecalhoDoContrato() }, body: JSON.stringify(form),
       })
       const json = await res.json(); if (!res.ok) throw new Error(json.error)
       showToast('ok', 'ASOs salvos.')

@@ -1,6 +1,6 @@
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { fimDoMes } from '@/lib/competencia'
-import { fichaDaCompetencia } from '@/lib/ficha-competencia'
+import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/lib/ficha-competencia'
 import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { diasDeFeriasNoPeriodo } from '@/lib/ferias'
 import { LANCAMENTOS } from '@/lib/folha-lancamentos'
@@ -281,6 +281,7 @@ export async function montarFechamento(competencia: string): Promise<{
       // A ficha do MÊS, não a de hoje: quem foi transferido de empresa tem
       // ficha nova (empresa nova, admissão nova) e sumiria dos meses anteriores.
       const af = fichaDaCompetencia(a, fim)
+      if (foraDaCompetencia(a, fim)) return null
 
       // Estagiário fica de fora da folha inteira — inclusive do que é aprovado.
       if (ehEstagiario(String(af?.function_title ?? ''))) return null
@@ -315,7 +316,7 @@ export async function montarFechamento(competencia: string): Promise<{
         cargo: String(af?.function_title ?? '').trim() || null,
         empresa_id: empresaId || null,
         empresa: empresaPorId.get(empresaId) ?? null,
-        vinculo: a.status === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
+        vinculo: vinculoDaCompetencia(a, fim) === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
         dias_trabalhados: diasPorCand.get(id) ?? 0,
         dias_ferias: diasDeFeriasNoPeriodo(feriasPorCand.get(id) ?? [], competencia, fim),
         faltas: faltasPorCand.get(id) ?? 0,

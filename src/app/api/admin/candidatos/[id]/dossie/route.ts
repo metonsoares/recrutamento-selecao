@@ -5,6 +5,7 @@ import { caminhoNoBucket } from '@/lib/arquivo-url'
 import { rotuloDoDocumento } from '@/lib/documentos-defs'
 import { salarioVigente } from '@/lib/salario-vigente'
 import { hojeIso } from '@/lib/aviso-previo'
+import { arquivosDoContratoAnterior, contratosEncerrados, eventosDeContratosEncerrados } from '@/lib/contrato-anterior'
 
 export const dynamic = 'force-dynamic'
 
@@ -138,6 +139,17 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
     for (const p of aso?.periodicos ?? []) incluir('ASOs', `Periódico${p.date ? ' ' + p.date : ''}`, p.file)
     incluir('ASOs', `Demissional${aso?.demissional?.date ? ' ' + aso.demissional.date : ''}`, aso?.demissional?.file)
 
+    // Contratos já encerrados (a pessoa foi admitida de novo): uma pasta para cada.
+    const nomeDaEmpresa = (companyId?: string | null) => {
+      const c = (companies ?? []).find(x => x.id === companyId)
+      return c?.apelido || c?.razao_social || null
+    }
+    const encerrados = contratosEncerrados(app?.admission_form_history)
+    for (const h of encerrados) {
+      const pasta = limparNome(`Contrato anterior - ${nomeDaEmpresa(h.selected_company_id) ?? 'empresa'} até ${h.desligada_em}`)
+      for (const a of arquivosDoContratoAnterior(h)) incluir(pasta, `${a.grupo} - ${a.rotulo}`, a.arquivo)
+    }
+
     for (const w of warnings ?? []) {
       incluir('Advertências', String(w.occurred_at ?? '').slice(0, 10), { url: w.file_url, name: w.file_name, path: w.file_path })
     }
@@ -266,7 +278,12 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       }
 
       push(candidate!.created_at, 'Cadastro no sistema')
-      push(adm?.admission_date, 'Admissão / contratação')
+      const eventos = eventosDeContratosEncerrados(
+        app?.admission_form_history, adm?.selected_company_id as string | null | undefined, nomeDaEmpresa,
+      )
+      for (const e of eventos) push(e.date, e.label)
+      const novasAdmissoes = new Set(encerrados.map(h => h.transferida_em))
+      if (!novasAdmissoes.has(String(adm?.admission_date ?? ''))) push(adm?.admission_date, 'Admissão / contratação')
       for (const v of vacations ?? []) push(v.start_date, `Férias (${v.days} dia${v.days !== 1 ? 's' : ''})`)
       for (const a of absences ?? []) {
         push(a.absence_date, a.kind === 'afastamento' ? `Afastamento (${a.days} dia${a.days !== 1 ? 's' : ''})` : 'Falta')
@@ -275,7 +292,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       for (const c of certificates ?? []) push(c.certificate_date, `Atestado${c.comment ? ': ' + String(c.comment).slice(0, 60) : ''}`)
       for (const r of salaryRaises ?? []) {
         const valor = Number(r.new_value)
-        push(r.raise_date, `Aumento de salário${Number.isFinite(valor) ? ': ' + valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : ''}`)
+        push(r.raise_date, `${novasAdmissoes.has(String(r.raise_date).slice(0, 10)) ? 'Salário na nova admissão' : 'Aumento de salário'}${Number.isFinite(valor) ? ': ' + valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : ''}`)
       }
       for (const c of roleChanges ?? []) {
         push(c.change_date, c.previous_title

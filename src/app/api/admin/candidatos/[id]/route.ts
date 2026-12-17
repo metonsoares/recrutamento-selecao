@@ -187,7 +187,7 @@ export async function PATCH(
           af.address_bairro = addressForFicha.neighborhood
           af.address_city = addressForFicha.city
           af.address_cep = addressForFicha.cep
-          await service.from('applications').update({ admission_form: af }).eq('id', app.id)
+          await service.from('applications').update({ admission_form: af, updated_at: new Date().toISOString() }).eq('id', app.id)
         }
       }
     }

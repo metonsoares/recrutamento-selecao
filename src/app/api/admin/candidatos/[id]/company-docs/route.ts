@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
+import { contratoTrocou, ERRO_CONTRATO_TROCOU } from '@/lib/contrato-vigente'
 
 /** PUT /api/admin/candidatos/[id]/company-docs — salva documentos da empresa */
 export async function PUT(
@@ -13,12 +14,15 @@ export async function PUT(
     const supabase = await createSupabaseServiceClient()
     const { data: app } = await supabase
       .from('applications')
-      .select('id')
+      .select('id, admission_form_history')
       .eq('candidate_id', candidateId)
       .eq('is_latest', true)
       .maybeSingle()
 
     if (!app) return NextResponse.json({ error: 'Candidatura não encontrada.' }, { status: 404 })
+    if (contratoTrocou(req, app.admission_form_history)) {
+      return NextResponse.json({ error: ERRO_CONTRATO_TROCOU }, { status: 409 })
+    }
 
     const { error } = await supabase
       .from('applications')

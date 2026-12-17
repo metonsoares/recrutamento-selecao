@@ -1,7 +1,7 @@
 import { requireAnyRole } from '@/lib/auth-guard'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { mesPadraoFolha } from '@/lib/competencia'
-import { fichaDaCompetencia } from '@/lib/ficha-competencia'
+import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/lib/ficha-competencia'
 import { SindicalClient, LinhaSindical, EmpresaOpcao } from './sindical-client'
 
 export const dynamic = 'force-dynamic'
@@ -58,6 +58,7 @@ export default async function MensalidadeSindicalPage({
       // A ficha do MÊS, não a de hoje: quem foi transferido de empresa tem
       // ficha nova (empresa nova, admissão nova) e sumiria dos meses anteriores.
       const af = fichaDaCompetencia(a, fim)
+      if (foraDaCompetencia(a, fim)) return null
 
       // Quem foi admitido DEPOIS do mês não entra na folha daquele período.
       const admissao = String(af?.admission_date ?? '').trim() || null
@@ -76,7 +77,7 @@ export default async function MensalidadeSindicalPage({
         cargo: String(af?.function_title ?? '').trim() || null,
         empresa_id: empresaId || null,
         empresa: empresaPorId.get(empresaId) ?? null,
-        vinculo: a.status === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
+        vinculo: vinculoDaCompetencia(a, fim) === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
         paga,
         admissao,
       }

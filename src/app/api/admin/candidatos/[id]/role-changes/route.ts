@@ -99,7 +99,7 @@ export async function POST(
     if (app?.id) {
       const { error: erroFicha } = await supabase
         .from('applications')
-        .update({ admission_form: { ...(ficha ?? {}), function_title: newTitle } })
+        .update({ admission_form: { ...(ficha ?? {}), function_title: newTitle }, updated_at: new Date().toISOString() })
         .eq('id', app.id)
       if (erroFicha) {
         return NextResponse.json(

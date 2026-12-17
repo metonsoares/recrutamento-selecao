@@ -61,11 +61,19 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
-    await params
+    const { id: candidateId } = await params
     const { path } = await req.json()
     if (!path) return NextResponse.json({ error: 'path obrigatório.' }, { status: 400 })
 
     const supabase = await createSupabaseServiceClient()
+    // A ficha nova nasce com os mesmos arquivos pessoais da anterior. Tirar um
+    // deles da ficha atual não pode quebrar o contrato que ficou no histórico.
+    const { data: apps, error: erroApps } = await supabase
+      .from('applications').select('admission_form_history').eq('candidate_id', candidateId)
+    if (erroApps) return NextResponse.json({ error: erroApps.message }, { status: 500 })
+    if (JSON.stringify(apps ?? []).includes(JSON.stringify(String(path)))) {
+      return NextResponse.json({ ok: true, mantido_no_historico: true })
+    }
     const { error } = await supabase.storage.from('admission-docs').remove([path])
     if (error) return NextResponse.json({ error: error.message }, { status: 500 })
 

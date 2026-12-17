@@ -6,6 +6,7 @@ import {
   FileSignature, X, UserCheck, UserMinus, TrendingUp, TrendingDown,
   Upload, FileText, Calculator, CalendarX,
 } from 'lucide-react'
+import { cabecalhoDoContrato } from '@/lib/contrato-vigente'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { formatDate } from '@/lib/helpers'
@@ -271,7 +272,7 @@ export function DadosContratoTab({ candidateId, fullName, cpf, address, jobTitle
     try {
       const payload = { ...form, ...extra }
       const res = await fetch(`/api/admin/candidatos/${candidateId}/contract-data`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...cabecalhoDoContrato() },
         body: JSON.stringify({ data: payload, status }),
       })
       const json = await res.json()

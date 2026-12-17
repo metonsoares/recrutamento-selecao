@@ -6,12 +6,15 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { abrirArquivoAssinado } from '@/lib/abrir-arquivo'
 import { DIAS_AVISO, fimDoAviso, dataBr, hojeIso } from '@/lib/aviso-previo'
+import {
+  CamposNovaAdmissao, ContextoNovaAdmissao, admissaoInicial, conferirAdmissao, enviarNovaAdmissao,
+} from './nova-admissao'
 
-interface Props { candidateId: string; applicationId?: string }
+interface Props { candidateId: string; applicationId?: string; admissao: ContextoNovaAdmissao }
 
 interface ArquivoCarta { url: string; name: string; path: string }
 
-export function DesligarFuncionarioButton({ candidateId, applicationId }: Props) {
+export function DesligarFuncionarioButton({ candidateId, applicationId, admissao }: Props) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [date, setDate] = useState('')
@@ -21,6 +24,10 @@ export function DesligarFuncionarioButton({ candidateId, applicationId }: Props)
    * quando a empresa desliga: o que muda é só quem pediu.
    */
   const [cumpreAviso, setCumpreAviso] = useState(false)
+  /** Opcional: já sair daqui admitido em outra empresa do grupo. */
+  const [admitir, setAdmitir] = useState(false)
+  const [nova, setNova] = useState(() => admissaoInicial(admissao))
+  const vaiAdmitir = admitir && !cumpreAviso
   const [letter, setLetter] = useState<{ url: string; name: string; path: string } | null>(null)
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -32,6 +39,7 @@ export function DesligarFuncionarioButton({ candidateId, applicationId }: Props)
     // depois das 21h, abria a janela já no dia seguinte.
     setDate(hojeIso())
     setRequester(''); setLetter(null); setError(''); setCumpreAviso(false); setOpen(true)
+    setAdmitir(false); setNova(admissaoInicial(admissao))
   }
 
   /** Último dia trabalhado quando há aviso (o primeiro dia já conta). */
@@ -59,6 +67,21 @@ export function DesligarFuncionarioButton({ candidateId, applicationId }: Props)
     setError('')
     if (!date) { setError(cumpreAviso ? 'Informe o início do aviso prévio.' : 'Informe a data do desligamento.'); return }
     if (!requester) { setError('Informe quem solicitou o desligamento.'); return }
+    if (vaiAdmitir) {
+      const falta = conferirAdmissao(nova, date)
+      if (falta) { setError(falta); return }
+      setSaving(true)
+      // Uma gravação só: se passasse por "desligado" no meio do caminho, o
+      // Portal bloquearia o login de quem está apenas trocando de empresa.
+      const problema = await enviarNovaAdmissao(candidateId, {
+        desligamento: { date, requester, letter }, admissao: nova,
+      })
+      if (problema) { setSaving(false); setError(problema); return }
+      // Recarrega de verdade: a ficha guarda o que leu ao abrir, e uma tela
+      // antiga em memória poderia regravar a empresa anterior por cima.
+      window.location.assign(`/admin/candidatos/${candidateId}?tab=ficha`)
+      return
+    }
     // A carta não trava o desligamento: nem sempre existe no dia, e o registro
     // do desligamento não pode esperar por ela. Dá para anexar depois.
     setSaving(true)
@@ -107,13 +130,13 @@ export function DesligarFuncionarioButton({ candidateId, applicationId }: Props)
 
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90dvh] flex flex-col">
             <div className="flex items-center justify-between px-5 py-4 border-b">
               <div className="flex items-center gap-2"><UserMinus className="w-5 h-5 text-rose-600" /><h2 className="text-base font-semibold text-gray-900">Desligar funcionário</h2></div>
               <button onClick={() => setOpen(false)} className="p-1 rounded-lg hover:bg-gray-100 text-gray-400"><X className="w-4 h-4" /></button>
             </div>
 
-            <div className="px-5 py-4 space-y-3">
+            <div className="px-5 py-4 space-y-3 overflow-y-auto">
               {/* Aviso prévio antes da data: é ele que diz o que a data significa. */}
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-gray-600">Como será a saída *</label>
@@ -121,7 +144,11 @@ export function DesligarFuncionarioButton({ candidateId, applicationId }: Props)
                   <input type="radio" checked={!cumpreAviso} onChange={() => setCumpreAviso(false)} className="mt-0.5 accent-rose-600" />
                   <span className="text-[12.5px]">
                     <strong className="font-semibold text-gray-900">Desligamento imediato</strong>
-                    <span className="block text-muted-foreground">Sai agora: vai para os desligados e perde o acesso aos sistemas.</span>
+                    <span className="block text-muted-foreground">
+                      {vaiAdmitir
+                        ? 'Encerra o contrato nesta data e começa o da nova empresa, sem perder o acesso.'
+                        : 'Sai agora: vai para os desligados e perde o acesso aos sistemas.'}
+                    </span>
                   </span>
                 </label>
                 <label className={`flex items-start gap-2 rounded-lg border px-3 py-2 cursor-pointer ${cumpreAviso ? 'border-amber-300 bg-amber-50' : 'border-gray-200'}`}>
@@ -187,6 +214,30 @@ export function DesligarFuncionarioButton({ candidateId, applicationId }: Props)
                 </p>
               )}
 
+              {cumpreAviso ? (
+                <p className="text-[11.5px] text-muted-foreground border-t pt-3">
+                  Vai para outra empresa depois do aviso? Quando o aviso terminar, use
+                  <strong> Admitir em outra empresa</strong> na ficha do desligado.
+                </p>
+              ) : (
+                <div className="border-t pt-3 space-y-3">
+                  <label className={`flex items-start gap-2 rounded-lg border px-3 py-2 cursor-pointer ${admitir ? 'border-emerald-300 bg-emerald-50' : 'border-gray-200'}`}>
+                    <input type="checkbox" checked={admitir} className="mt-0.5 accent-emerald-600"
+                      onChange={e => {
+                        setAdmitir(e.target.checked); setError('')
+                        if (date) setNova(n => ({ ...n, date }))
+                      }} />
+                    <span className="text-[12.5px]">
+                      <strong className="font-semibold text-gray-900">Admitir em outra empresa</strong>
+                      <span className="block text-muted-foreground">Opcional. Guarda este contrato e abre outro.</span>
+                    </span>
+                  </label>
+                  {admitir && (
+                    <CamposNovaAdmissao ctx={admissao} valor={nova} onChange={v => { setNova(v); setError('') }} />
+                  )}
+                </div>
+              )}
+
               {error && <p className="text-xs text-red-600 flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5 shrink-0" />{error}</p>}
             </div>
 
@@ -194,7 +245,7 @@ export function DesligarFuncionarioButton({ candidateId, applicationId }: Props)
               <Button variant="outline" onClick={() => setOpen(false)} disabled={saving}>Cancelar</Button>
               <Button variant="destructive" onClick={handleSave} disabled={saving || uploading} className="gap-1.5">
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserMinus className="w-3.5 h-3.5" />}
-                {cumpreAviso ? 'Salvar aviso prévio' : 'Salvar e desligar'}
+                {cumpreAviso ? 'Salvar aviso prévio' : vaiAdmitir ? 'Desligar e admitir' : 'Salvar e desligar'}
               </Button>
             </div>
           </div>

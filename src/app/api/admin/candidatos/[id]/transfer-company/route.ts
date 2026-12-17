@@ -27,7 +27,7 @@ export async function POST(
 
     const { data: app, error: appError } = await supabase
       .from('applications')
-      .select('id, admission_form, admission_form_history')
+      .select('id, updated_at, admission_form, admission_form_history')
       .eq('candidate_id', id)
       .eq('is_latest', true)
       .maybeSingle()
@@ -47,14 +47,21 @@ export async function POST(
       transferida_em: data,
     }
 
-    const { error } = await supabase
+    const { data: gravado, error } = await supabase
       .from('applications')
       .update({
         admission_form_history: [...history, archived],
         updated_at: new Date().toISOString(),
       })
       .eq('id', app.id)
+      .eq('updated_at', app.updated_at)
+      .select('id')
     if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    // O histórico volta inteiro para o banco: se a ficha mudou desde a leitura,
+    // gravar apagaria o que a outra pessoa acabou de arquivar.
+    if (!gravado?.length) {
+      return NextResponse.json({ error: 'A ficha foi alterada agora há pouco. Recarregue e tente de novo.' }, { status: 409 })
+    }
     return NextResponse.json({ ok: true, archived_count: history.length + 1 })
   } catch (err) {
     console.error('[transfer-company POST]', err)
@@ -79,7 +86,7 @@ export async function DELETE(
 
     const { data: app, error: appError } = await supabase
       .from('applications')
-      .select('id, admission_form_history')
+      .select('id, updated_at, admission_form_history')
       .eq('candidate_id', id)
       .eq('is_latest', true)
       .maybeSingle()
@@ -87,6 +94,12 @@ export async function DELETE(
     if (!app) return NextResponse.json({ error: 'Candidatura não encontrada.' }, { status: 404 })
 
     const history = Array.isArray(app.admission_form_history) ? app.admission_form_history : []
+    // Contrato encerrado guarda o desligamento, os documentos e os ASOs da
+    // empresa anterior: não é uma cópia da ficha, é o único registro deles.
+    const alvo = history.find(h => (h as { arquivada_em?: string } | null)?.arquivada_em === arquivada_em)
+    if ((alvo as { desligada_em?: string } | undefined)?.desligada_em) {
+      return NextResponse.json({ error: 'Este é o registro de um contrato encerrado e não pode ser excluído.' }, { status: 409 })
+    }
     const next = history.filter(
       (h) => (h as { arquivada_em?: string } | null)?.arquivada_em !== arquivada_em,
     )
@@ -94,11 +107,18 @@ export async function DELETE(
       return NextResponse.json({ error: 'Ficha anterior não encontrada.' }, { status: 404 })
     }
 
-    const { error } = await supabase
+    const { data: gravado, error } = await supabase
       .from('applications')
       .update({ admission_form_history: next, updated_at: new Date().toISOString() })
       .eq('id', app.id)
+      .eq('updated_at', app.updated_at)
+      .select('id')
     if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    // O histórico volta inteiro para o banco: se a ficha mudou desde a leitura,
+    // gravar apagaria o que a outra pessoa acabou de arquivar.
+    if (!gravado?.length) {
+      return NextResponse.json({ error: 'A ficha foi alterada agora há pouco. Recarregue e tente de novo.' }, { status: 409 })
+    }
     return NextResponse.json({ ok: true, removed: history.length - next.length })
   } catch (err) {
     console.error('[transfer-company DELETE]', err)

@@ -6,6 +6,7 @@ import {
   Upload, X, FileText, ImageIcon, Clock, Eye, Download, Plus, Trash2,
 } from 'lucide-react'
 import { ContatoEmergencia, contatosDeEmergencia } from '@/lib/contatos-emergencia'
+import { cabecalhoDoContrato } from '@/lib/contrato-vigente'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DOCS_FICHA } from '@/lib/documentos-defs'
@@ -583,7 +584,7 @@ export function FichaAdmissaoForm({ candidate, jobTitle, companyName: _companyNa
         emergency_contact_phone: emergencia[0]?.phone ?? '',
       }
       const res = await fetch(`/api/admin/candidatos/${candidate.id}/admission-form`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...cabecalhoDoContrato() }, body: JSON.stringify(payload),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error)

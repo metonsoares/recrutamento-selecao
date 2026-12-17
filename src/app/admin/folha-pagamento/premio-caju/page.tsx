@@ -1,6 +1,6 @@
 import { requireMaster } from '@/lib/auth-guard'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
-import { fichaDaCompetencia } from '@/lib/ficha-competencia'
+import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/lib/ficha-competencia'
 import { diasDeFeriasNoPeriodo, diasDoMes } from '@/lib/ferias'
 import { PremioCajuClient, LinhaCaju, EmpresaOpcao, PagamentoHistorico } from './premio-caju-client'
 
@@ -52,9 +52,9 @@ export default async function PremioCajuPage({
   const [{ data: apps }, { data: empresas }, { data: ciclo }, { data: semDireito }] = await Promise.all([
     supabase
       .from('applications')
-      .select('candidate_id, admission_form, admission_form_history, company_docs')
+      .select('candidate_id, admission_form, admission_form_history, company_docs, status')
       .eq('is_latest', true)
-      .eq('status', 'contratado'),
+      .in('status', ['contratado', 'aprovado']),
     supabase.from('companies').select('id, apelido, razao_social').order('apelido'),
     supabase.from('premio_caju_ciclos').select('*').eq('competencia', competencia).maybeSingle(),
     // Marcados pelo master como "sem direito" nesta competência, com o motivo.
@@ -63,7 +63,8 @@ export default async function PremioCajuPage({
   ])
   const semDireitoPorCand = new Map((semDireito ?? []).map(s => [s.candidate_id as string, s]))
 
-  const appsList = apps ?? []
+  // Vínculo do MÊS: quem mudou de contratado para intermitente (ou o contrário).
+  const appsList = (apps ?? []).filter(a => vinculoDaCompetencia(a, fim) === 'contratado')
   const candIds = appsList.map(a => a.candidate_id as string).filter(Boolean)
 
   const [{ data: cands }, { data: faltas }, { data: advertencias }, { data: feriasMes }] = await Promise.all([
@@ -189,6 +190,7 @@ export default async function PremioCajuPage({
       // A ficha do MÊS, não a de hoje: quem foi transferido de empresa tem
       // ficha nova (empresa nova, admissão nova) e sumiria dos meses anteriores.
       const af = fichaDaCompetencia(a, fim)
+      if (foraDaCompetencia(a, fim)) return null
 
       // Quem decide o DIREITO é a ficha ("Recebe prêmio Caju?"). O "Não
       // aplicável" do documento Prêmio Caju fala de PAPEL — é o anexo do termo
@@ -198,7 +200,9 @@ export default async function PremioCajuPage({
       const recebeCaju = af?.premio_caju
       if (recebeCaju === false || recebeCaju === 'false') return null
 
-      const docs = a.company_docs as Record<string, unknown> | null
+      // Mês de um contrato já encerrado: os documentos são os daquele contrato.
+      const docs = ((af?.contrato_anterior as { company_docs?: unknown } | undefined)?.company_docs
+        ?? a.company_docs) as Record<string, unknown> | null
       const caju = docs?.premio_caju as { not_applicable?: boolean } | undefined
       const fichaRespondeu = recebeCaju === true || recebeCaju === 'true'
       if (!fichaRespondeu && caju?.not_applicable === true) return null
@@ -240,7 +244,9 @@ export default async function PremioCajuPage({
         // regra do fechamento de folha, e sem a data nem dá para saber se a
         // experiência já acabou.
         elegivel: dias === 0 && adv === 0 && !emExperiencia && !!admissao
-          && !afastadoMesInteiro.has(id) && !marcado,
+          && !afastadoMesInteiro.has(id) && !marcado
+          // Saiu da empresa antes de o mês acabar: não trabalhou o mês inteiro.
+          && !(af?.desligada_em && String(af.desligada_em) < fim),
       }
     })
     .filter(Boolean) as LinhaCaju[]

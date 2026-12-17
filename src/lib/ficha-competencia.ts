@@ -42,3 +42,30 @@ export function fichaDaCompetencia(app: FichaComHistorico, fim: string): Ficha |
 
   return anteriores[0] ?? ativa
 }
+
+/**
+ * Vínculo (`status`) que valia no mês. Quem era contratado e voltou como
+ * intermitente não pode sumir da gorjeta e do Caju dos meses em que era
+ * contratado — nem o contrário.
+ */
+export function vinculoDaCompetencia(app: FichaComHistorico & { status?: unknown }, fim: string): string {
+  const historico = Array.isArray(app.admission_form_history) ? (app.admission_form_history as Ficha[]) : []
+  const encerrado = historico
+    .filter(h => !!h?.vinculo_no_contrato && String(h.arquivada_em ?? '').slice(0, 10) > fim)
+    .sort((a, b) => String(a.arquivada_em).localeCompare(String(b.arquivada_em)))[0]
+  return String(encerrado?.vinculo_no_contrato ?? app.status ?? '')
+}
+
+/**
+ * A pessoa estava entre um contrato e outro durante o mês INTEIRO.
+ *
+ * Só acontece com quem foi desligado e admitido de novo: nos meses do
+ * intervalo, `fichaDaCompetencia` devolve a ficha do contrato já encerrado
+ * (é a que ainda não tinha sido substituída), e sem esta pergunta a folha
+ * cobraria um mês em que ninguém trabalhou. No mês da saída a pessoa continua
+ * aparecendo, na empresa de onde saiu.
+ */
+export function foraDaCompetencia(app: FichaComHistorico, fim: string): boolean {
+  const saida = fichaDaCompetencia(app, fim)?.desligada_em
+  return typeof saida === 'string' && saida !== '' && saida < `${fim.slice(0, 7)}-01`
+}

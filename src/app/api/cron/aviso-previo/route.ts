@@ -52,7 +52,7 @@ export async function GET(req: NextRequest) {
   for (const a of vencidos) {
     const fim = String(a.aviso_previo_ate)
     const dados = (a.termination_data ?? {}) as Record<string, unknown>
-    const { error: erroUp } = await supabase
+    const { data: feito, error: erroUp } = await supabase
       .from('applications')
       .update({
         status: 'desligado',
@@ -62,7 +62,12 @@ export async function GET(req: NextRequest) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', a.id)
+      // Confere de novo na gravação: quem foi admitido em outra empresa neste
+      // meio-tempo já não tem aviso, e desligá-lo derrubaria o acesso.
+      .lt('aviso_previo_ate', hoje)
+      .select('id')
     if (erroUp) { console.error('[cron aviso-previo]', a.id, erroUp.message); continue }
+    if (!feito?.length) continue
     nomes.push(`${a.candidate_id} (aviso até ${dataBr(fim)})`)
   }
 

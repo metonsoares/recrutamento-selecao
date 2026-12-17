@@ -115,6 +115,7 @@ export function ArchivedFicha({ title, subtitle, candidateId, arquivadaEm, child
   title: string
   subtitle?: string
   candidateId: string
+  /** Sem ele a ficha não pode ser excluída (contrato encerrado). */
   arquivadaEm?: string
   children: React.ReactNode
 }) {

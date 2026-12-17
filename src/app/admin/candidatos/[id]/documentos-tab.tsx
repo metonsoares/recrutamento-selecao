@@ -4,6 +4,7 @@ import {
   Upload, X, FileText, CheckCircle2, AlertCircle, Clock,
   Loader2, Save, Plus, Trash2, GraduationCap, Megaphone, Building2, Receipt, LogOut,
 } from 'lucide-react'
+import { cabecalhoDoContrato } from '@/lib/contrato-vigente'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DOCS_EMPRESA } from '@/lib/documentos-defs'
@@ -379,7 +380,7 @@ export function DocumentosTab({ candidateId, initialDocs, showDesligamento = fal
   async function persist(): Promise<boolean> {
     const payload = { ...docs, __treinamentos: treinamentos, __circulares: circulares, __recibos: recibos, __desligamento: desligamentoDocs }
     const res = await fetch(`/api/admin/candidatos/${candidateId}/company-docs`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      method: 'PUT', headers: { 'Content-Type': 'application/json', ...cabecalhoDoContrato() }, body: JSON.stringify(payload),
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(data.error || 'Erro ao salvar.')

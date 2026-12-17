@@ -1,6 +1,6 @@
 import { requireAnyRole } from '@/lib/auth-guard'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
-import { fichaDaCompetencia } from '@/lib/ficha-competencia'
+import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/lib/ficha-competencia'
 import { fimDoMes, mesPadraoFolha } from '@/lib/competencia'
 import { ValeTransporteClient, LinhaVT, EmpresaOpcao, RegistroDias } from './vale-transporte-client'
 
@@ -89,6 +89,7 @@ export default async function ValeTransportePage({
       // A ficha do MÊS, não a de hoje: quem foi transferido de empresa tem
       // ficha nova (empresa nova, admissão nova) e sumiria dos meses anteriores.
       const af = fichaDaCompetencia(a, fim)
+      if (foraDaCompetencia(a, fim)) return null
       const empresaId = String(af?.selected_company_id ?? '')
       const bruto = af?.transport_benefit
       const conf = af?.cargo_confianca
@@ -105,7 +106,7 @@ export default async function ValeTransportePage({
         cargo: String(af?.function_title ?? '').trim() || null,
         empresa_id: empresaId || null,
         empresa: empresaPorId.get(empresaId) ?? null,
-        vinculo: a.status === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
+        vinculo: vinculoDaCompetencia(a, fim) === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
         recebe,
         // Cargo de confiança não bate ponto — não adianta procurar no RHiD.
         confianca: conf === true || conf === 'true',

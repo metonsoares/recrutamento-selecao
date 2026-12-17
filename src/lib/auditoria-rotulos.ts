@@ -31,6 +31,9 @@ export function rotuloDaAcao(l: EventoAuditoria): string {
     [/\/candidatos\/[^/]+\/background-check/, 'Executou Check de Processos (judicial)'],
     [/\/candidatos\/[^/]+\/auxilios-check/, 'Executou Check de Auxílios (Portal da Transparência)'],
     [/\/candidatos\/[^/]+\/desligar/, 'Desligou o colaborador'],
+    [/\/candidatos\/[^/]+\/nova-admissao/, method === 'PATCH'
+      ? 'Anexou documento ao contrato encerrado'
+      : 'Encerrou o contrato e admitiu em outra empresa'],
     [/\/candidatos\/[^/]+\/admission-docs/, 'Anexou/atualizou documento da ficha de admissão'],
     [/\/candidatos\/[^/]+\/(company-docs|company-files)/, 'Anexou/atualizou documento da empresa'],
     [/\/candidatos\/[^/]+\/notify-recruiter/, 'Notificou o recrutador via WhatsApp'],

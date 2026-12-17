@@ -1,6 +1,6 @@
 import { requireMaster } from '@/lib/auth-guard'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
-import { fichaDaCompetencia } from '@/lib/ficha-competencia'
+import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/lib/ficha-competencia'
 import { fimDoMes, mesPadraoFolha } from '@/lib/competencia'
 import { GorjetasClient, LinhaGorjeta, EmpresaOpcao, PagamentoGorjeta } from './gorjetas-client'
 
@@ -29,13 +29,14 @@ export default async function GorjetasPage({
     // (nenhum lançamento de gorjeta existente é de outro vínculo).
     supabase.from('applications')
       .select('candidate_id, admission_form, admission_form_history, status')
-      .eq('status', 'contratado')
+      .in('status', ['contratado', 'aprovado'])
       .eq('is_latest', true),
     supabase.from('companies').select('id, apelido, razao_social').order('apelido'),
     supabase.from('gorjeta_ciclos').select('*').eq('competencia', competencia).maybeSingle(),
   ])
 
-  const appsList = apps ?? []
+  // Vínculo do MÊS: quem mudou de contratado para intermitente (ou o contrário).
+  const appsList = (apps ?? []).filter(a => vinculoDaCompetencia(a, fim) === 'contratado')
   const candIds = appsList.map(a => a.candidate_id as string).filter(Boolean)
 
   const { data: cands } = candIds.length
@@ -87,6 +88,7 @@ export default async function GorjetasPage({
       // A ficha do MÊS, não a de hoje: quem foi transferido de empresa tem
       // ficha nova (empresa nova, admissão nova) e sumiria dos meses anteriores.
       const af = fichaDaCompetencia(a, fim)
+      if (foraDaCompetencia(a, fim)) return null
       const bruto = af?.gorjeta
       if (!(bruto === true || bruto === 'true')) return null
 
@@ -98,7 +100,7 @@ export default async function GorjetasPage({
         cargo: String(af?.function_title ?? '').trim() || null,
         empresa_id: empresaId || null,
         empresa: empresaPorId.get(empresaId) ?? null,
-        vinculo: a.status === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
+        vinculo: vinculoDaCompetencia(a, fim) === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
       }
     })
     .filter(Boolean) as LinhaGorjeta[]
