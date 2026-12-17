@@ -98,8 +98,8 @@ export async function autorizacaoDoEspelho(
 }
 
 /**
- * Grava na auditoria do Portal a entrega (que só pode sair se isto devolver
- * 'ok') ou a recusa. Fica aqui, e não só no bdt-mcp, para valer também quando
+ * Grava na auditoria do Portal o pedido atendido (que só pode sair se isto
+ * devolver 'ok') ou a recusa. Fica aqui, e não só no bdt-mcp, para valer também quando
  * alguém chama a ponte direto com o token da conta. O limite diário é contado
  * lá, na mesma transação. `null` = o Portal não gravou.
  */

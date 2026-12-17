@@ -9,8 +9,8 @@ import { ErroEspelho, idsDoPedido, prepararEspelho } from '@/lib/mcp-rh/espelho'
 // Body: { funcionario_id, documento_id, conteudo?: boolean }
 //   conteudo ausente/false → só os metadados (JSON);
 //   conteudo true          → os bytes (application/pdf), sem base64.
-// A autorização inteira é refeita nos dois casos. Nada sai com conteúdo sem a
-// entrega gravada na auditoria do Portal — inclusive para quem chama direto.
+// A autorização inteira é refeita nos dois casos. Nada sai, nem os
+// metadados, sem registro na auditoria do Portal — inclusive para quem chama direto.
 // O motivo da recusa fica só lá: `auditado` diz ao bdt-mcp que já foi gravado.
 
 export const maxDuration = 60
@@ -32,14 +32,13 @@ export async function POST(req: NextRequest) {
   try {
     if (!ids) throw new ErroEspelho('acesso_negado', 'ids inválidos')
     const { dados, bytes, evidencia } = await prepararEspelho(ids, ctx, authorization)
-    if (!entrega) return NextResponse.json({ dados, evidencia }, { headers: SEM_CACHE })
-
     const registro = await registrarEspelho(authorization, {
       ...ids, entrega, status: 'ok', evidencia, sha256: dados.sha256, bytes: dados.tamanho_bytes,
     })
     if (registro === 'limite') return recusar(new ErroEspelho('limite', 'limite'), true)
     if (registro === 'negado') throw new ErroEspelho('acesso_negado', 'aprovação retirada durante o download')
     if (registro !== 'ok') throw new ErroEspelho('falha_transitoria', 'auditoria indisponível')
+    if (!entrega) return NextResponse.json({ dados }, { headers: SEM_CACHE })
     return new Response(bytes, {
       headers: {
         ...SEM_CACHE,
