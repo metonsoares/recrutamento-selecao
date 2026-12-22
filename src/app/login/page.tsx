@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { CaptchaTurnstile, captchaAtivo } from '@/components/captcha-turnstile'
 
 export default function LoginPage() {
   const router = useRouter()
@@ -13,6 +14,9 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  // CAPTCHA: o Supabase do Recrutamento confere o token (Auth → Bot and Abuse Protection).
+  const [captcha, setCaptcha] = useState('')
+  const [renovarCaptcha, setRenovarCaptcha] = useState(0)
   // SSO via Portal BDT: o magic link redireciona pra cá com a sessão na URL (#access_token).
   // Enquanto processa, mostramos "Entrando..." em vez do formulário.
   // Inicia em `false` (igual no servidor e no cliente) para evitar erro de hidratação.
@@ -66,9 +70,17 @@ export default function LoginPage() {
     setLoading(true)
     setError('')
     const supabase = createSupabaseBrowserClient()
-    const { error } = await supabase.auth.signInWithPassword({ email, password })
+    const { error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+      options: captchaAtivo ? { captchaToken: captcha } : undefined,
+    })
     if (error) {
-      setError('E-mail ou senha incorretos.')
+      // O token só vale uma vez: qualquer recusa pede um novo.
+      if (captchaAtivo) setRenovarCaptcha(n => n + 1)
+      setError(/captcha/i.test(error.message)
+        ? 'Confirme que você é humano e tente de novo.'
+        : 'E-mail ou senha incorretos.')
       setLoading(false)
       return
     }
@@ -129,7 +141,8 @@ export default function LoginPage() {
             {error && (
               <p className="text-sm text-destructive text-center">{error}</p>
             )}
-            <Button type="submit" className="w-full" disabled={loading}>
+            <CaptchaTurnstile onToken={setCaptcha} renovar={renovarCaptcha} />
+            <Button type="submit" className="w-full" disabled={loading || (captchaAtivo && !captcha)}>
               {loading ? 'Entrando...' : 'Entrar'}
             </Button>
           </form>
