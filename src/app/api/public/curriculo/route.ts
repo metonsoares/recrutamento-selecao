@@ -45,7 +45,6 @@ export async function POST(req: NextRequest) {
 
     if (!full_name?.trim()) return NextResponse.json({ error: 'Nome completo é obrigatório.' }, { status: 400 })
     if (!phone?.trim()) return NextResponse.json({ error: 'Telefone é obrigatório.' }, { status: 400 })
-    if (!lgpd_accepted) return NextResponse.json({ error: 'Aceite dos termos LGPD é obrigatório.' }, { status: 400 })
 
     const ipAddress =
       req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
@@ -56,6 +55,10 @@ export async function POST(req: NextRequest) {
     if (!(await captchaValido(body.captcha, ipAddress))) {
       return NextResponse.json({ error: MSG_CAPTCHA }, { status: 400 })
     }
+    // Depois do CAPTCHA de propósito (a tela sempre manda o aceite): um envio
+    // sem aceite e com token inválido mostra, pela resposta, se a chave secreta
+    // está certa (erro de CAPTCHA) ou não (este erro), sem gravar nada.
+    if (!lgpd_accepted) return NextResponse.json({ error: 'Aceite dos termos LGPD é obrigatório.' }, { status: 400 })
 
     const supabase = await createSupabaseServiceClient()
 
