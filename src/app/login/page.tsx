@@ -5,34 +5,26 @@ import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
 /**
- * Entrada do Recrutamento: só pelo Portal BDT (decisão do dono, 22/12/2026).
+ * Entrada do Recrutamento: só pelo card do Portal BDT (decisão do dono,
+ * 22/12/2026).
  *
- * Esta tela não tem e-mail e senha. Ela só faz três coisas:
- *  1. recebe a sessão que o magic link do Portal traz na URL e vai ao painel;
- *  2. quem já tem sessão vai direto ao painel;
- *  3. quem chega sem nada é mandado ao Portal (/abrir/recrutamento), que exige
- *     o login de lá e devolve a pessoa para cá já com a sessão.
+ * Esta tela não tem e-mail e senha e NÃO inicia login nenhum. Ela só:
+ *  1. recebe a sessão que o magic link do Portal traz na URL (a pessoa clicou
+ *     no card do Recrutamento, logada no Portal) e vai ao painel;
+ *  2. leva ao painel quem já tem sessão aberta;
+ *  3. para todo o resto, informa que o acesso é pelo Portal.
+ *
+ * Não mandar ao Portal sozinho nem oferecer atalho de entrada: quem abre o
+ * endereço direto precisa ir ao Portal e clicar no card.
  */
 const PORTAL = (process.env.NEXT_PUBLIC_PORTAL_URL || 'https://portal.browniedoton.com.br').replace(/\/+$/, '')
-const ENTRADA_PELO_PORTAL = `${PORTAL}/abrir/recrutamento`
 
-type Estado = 'entrando' | 'portal' | 'saiu' | 'falhou'
+type Estado = 'entrando' | 'fechado' | 'saiu' | 'falhou'
 
-/** Trava de laço: no máximo 2 idas automáticas ao Portal por minuto nesta aba. */
-function podeIrAoPortal(): boolean {
-  try {
-    const chave = 'bdt_ida_portal'
-    const agora = Date.now()
-    const lidas: unknown = JSON.parse(sessionStorage.getItem(chave) ?? '[]')
-    const recentes = (Array.isArray(lidas) ? lidas : []).filter(
-      (t): t is number => typeof t === 'number' && agora - t < 60_000,
-    )
-    if (recentes.length >= 2) return false
-    sessionStorage.setItem(chave, JSON.stringify([...recentes, agora]))
-    return true
-  } catch {
-    return true // sem sessionStorage (modo restrito): segue sem a trava
-  }
+const AVISO: Record<Exclude<Estado, 'entrando'>, string> = {
+  fechado: 'Esta página não tem login.',
+  saiu: 'Você saiu do Recrutamento.',
+  falhou: 'O link de entrada não vale mais.',
 }
 
 export default function LoginPage() {
@@ -73,27 +65,21 @@ export default function LoginPage() {
         return
       }
       // Link do Portal recusado (vencido ou já usado): o Supabase devolve
-      // error=... no hash ou na busca. Não tenta de novo sozinho.
+      // error=... no hash ou na busca.
       if (hash.includes('error=') || busca.has('error')) {
         setEstado('falhou')
         return
       }
-      // Já autenticado? entra direto
+      // Sessão já aberta? vai ao painel
       const { data } = await supabase.auth.getSession()
       if (cancelado) return
       if (data.session) { window.location.replace('/admin'); return }
-      // Acabou de sair: fica aqui, senão o Portal devolveria a pessoa logada.
-      if (busca.get('saiu') === '1') { setEstado('saiu'); return }
-      if (!podeIrAoPortal()) { setEstado('falhou'); return }
-      setEstado('portal')
-      window.location.replace(ENTRADA_PELO_PORTAL)
+      setEstado(busca.get('saiu') === '1' ? 'saiu' : 'fechado')
     }
 
     entrar()
     return () => { cancelado = true }
   }, [])
-
-  const esperando = estado === 'entrando' || estado === 'portal'
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[oklch(0.20_0.03_150)] to-[oklch(0.28_0.04_150)] p-4">
@@ -103,36 +89,28 @@ export default function LoginPage() {
             BT
           </div>
           <CardTitle className="text-xl sm:text-2xl font-bold">Banco de Talentos do Ton</CardTitle>
-          <CardDescription>O acesso é feito pelo Portal BDT</CardDescription>
+          <CardDescription>Acesso somente pelo Portal BDT</CardDescription>
           {aguardandoVerComo && (
             <p className="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-[13px] text-amber-900 text-left">
-              Para ver como o colaborador, a entrada é pelo Portal, nesta mesma janela do navegador,
-              nos próximos 4 minutos. A visualização abre sozinha.
+              Para ver como o colaborador, entre no Recrutamento pelo Portal (Hub) nesta mesma janela
+              do navegador, nos próximos 4 minutos. A visualização abre sozinha.
             </p>
           )}
         </CardHeader>
         <CardContent>
-          {esperando ? (
+          {estado === 'entrando' ? (
             <div className="flex flex-col items-center gap-3 py-6 text-center" role="status">
               <div className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
-              <p className="text-sm text-muted-foreground">
-                {estado === 'portal' ? 'Abrindo o Portal BDT…' : 'Entrando…'}
-              </p>
-              {estado === 'portal' && (
-                <a href={ENTRADA_PELO_PORTAL} className="text-sm text-primary underline underline-offset-4">
-                  Se não abrir sozinho, toque aqui
-                </a>
-              )}
+              <p className="text-sm text-muted-foreground">Entrando…</p>
             </div>
           ) : (
             <div className="flex flex-col gap-4 py-2 text-center">
               <p className="text-sm text-muted-foreground" role={estado === 'falhou' ? 'alert' : undefined}>
-                {estado === 'saiu'
-                  ? 'Você saiu do Recrutamento.'
-                  : 'Não foi possível entrar. Entre de novo pelo Portal BDT.'}
+                {AVISO[estado]} Para entrar, abra o Portal BDT, faça o seu login e clique no
+                aplicativo Recrutamento.
               </p>
-              <a href={ENTRADA_PELO_PORTAL} className={buttonVariants({ className: 'w-full min-h-11' })}>
-                Entrar pelo Portal BDT
+              <a href={PORTAL} className={buttonVariants({ variant: 'outline', className: 'w-full min-h-11' })}>
+                Ir para o Portal BDT
               </a>
             </div>
           )}
