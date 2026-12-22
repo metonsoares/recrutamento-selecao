@@ -45,7 +45,23 @@ test('erro do RHiD ou marcação ilegível é falha, nunca falta', () => {
 })
 test('dois cadastros: junta batidas; dia ausente ou com erro não é ok', () => {
   const a = dia([bat('0800'), bat('1700')]); const parado = dia([bat('0800', { _typeClassification: 'F' })])
-  assert.deepEqual(juntarJornadas('2026-12-21', [parado, a]).batidas, [480, 1020])
-  assert.equal(juntarJornadas('2026-12-20', [a]).ok, false)
-  assert.equal(juntarJornadas('2026-12-21', [a, dia([], { error: 'x' })]).ok, false)
+  assert.deepEqual(juntarJornadas('2026-12-21', [[parado], [a]]).batidas, [480, 1020])
+  assert.equal(juntarJornadas('2026-12-20', [[a]]).ok, false)
+  assert.equal(juntarJornadas('2026-12-21', [[a], [dia([], { error: 'x' })]]).ok, false)
+})
+test('dia que o RHiD não apurou é falha, nunca falta', () => {
+  assert.equal(dia(null, { arquivadoSemApuracao: true }).ok, false)
+  assert.equal(dia([], { periodoEmAberto: true }).ok, false)
+})
+test('cadastro que não veio: sem batida é falha; com batida em outro, vale', () => {
+  const vazio = dia([]); const a = dia([bat('0800'), bat('1700')])
+  assert.equal(juntarJornadas('2026-12-21', [[vazio], []]).ok, false)
+  assert.equal(juntarJornadas('2026-12-21', [[vazio], [vazio]]).ok, true)
+  assert.equal(juntarJornadas('2026-12-21', [[], [a]]).ok, true)
+  assert.equal(juntarJornadas('2026-12-21', []).ok, false)
+})
+test('folga retirada não justifica; compensação lançada à mão, sim', () => {
+  assert.equal(dia([bat('0800', { _typeClassification: 'F' })], { folga: false, idAfdChangeFolga: 9 }).justificado_dia, false)
+  assert.equal(dia([], { compensado: true, idAfdChangeCompensacao: 9 }).justificado_dia, true)
+  assert.equal(dia([], { compensado: true }).justificado_dia, false)
 })

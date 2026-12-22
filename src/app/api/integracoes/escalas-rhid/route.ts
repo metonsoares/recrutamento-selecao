@@ -132,7 +132,7 @@ export async function POST(req: NextRequest) {
         if (!cpfPorCandidato.has(id)) return { candidate_id: id, encontrado: false, motivo: 'sem_cpf' }
         const meus = rhidIds(id)
         if (meus.length === 0) return { candidate_id: id, encontrado: false, motivo: 'nao_encontrado' }
-        const partes = meus.flatMap(x => jornadas.get(x) ?? [])
+        const partes = meus.map(x => jornadas.get(x) ?? [])
         return { candidate_id: id, encontrado: true, dias: dias.map(d => juntarJornadas(d, partes)) }
       })
       return NextResponse.json({ gerado_em: new Date().toISOString(), inicio, fim, resultados })

@@ -9,7 +9,10 @@
  *                                             qualquer outra = marcação
  *   listAfdtManutencao[]._typeRegister        P = pré-assinalada (não é batida)
  *   listAfdtManutencao[].dateTimeStr          yyyyMMddHHmm real da marcação
- *   idAfdChangeFolga                          folga lançada à mão naquele dia
+ *   folga + idAfdChangeFolga                  folga lançada à mão naquele dia
+ *   compensado + idAfdChangeCompensacao       compensação lançada à mão
+ *     (o id sozinho não basta: ele também existe quando a marca foi retirada)
+ *   arquivadoSemApuracao, periodoEmAberto     dia que o RHiD não apurou
  *
  * `folga` sozinha NÃO vale como justificativa: ela também vem ligada pelo
  * horário contratual do RHiD, que não é a escala publicada no app.
@@ -43,6 +46,7 @@ export function jornadaDoDia(linha: Json): JornadaDia | null {
   if (!data) return null
   const falha: JornadaDia = { data, ok: false, batidas: [], justificado_dia: false, sem_almoco: false }
   if (linha.error != null && linha.error !== '') return falha
+  if (linha.arquivadoSemApuracao || linha.periodoEmAberto) return falha
 
   // Dia sem marcação vem com a lista vazia ou nula; outro formato é falha.
   const lista = linha.listAfdtManutencao ?? []
@@ -69,23 +73,32 @@ export function jornadaDoDia(linha: Json): JornadaDia | null {
     batidas.add(min)
   }
 
+  const lancado = (linha.folga === true && linha.idAfdChangeFolga != null)
+    || (linha.compensado === true && linha.idAfdChangeCompensacao != null)
   return {
     data,
     ok: true,
     batidas: [...batidas].sort((a, b) => a - b),
-    justificado_dia: (justificado && !falta) || (batidas.size === 0 && linha.idAfdChangeFolga != null),
+    justificado_dia: (justificado && !falta) || (batidas.size === 0 && lancado),
     sem_almoco: semAlmoco,
   }
 }
 
-/** Mesma pessoa com mais de um cadastro no RHiD: junta. Uma falha invalida o dia. */
-export function juntarJornadas(data: string, partes: JornadaDia[]): JornadaDia {
-  const doDia = partes.filter(p => p.data === data)
+/**
+ * Mesma pessoa com mais de um cadastro no RHiD: junta (uma lista por cadastro).
+ * Uma falha invalida o dia. Cadastro sem linha naquele dia só é aceito se outro
+ * trouxe batida ou justificativa: sem isso, "sem batida" pode ser leitura incompleta.
+ */
+export function juntarJornadas(data: string, porCadastro: JornadaDia[][]): JornadaDia {
+  const doDia = porCadastro.flatMap(c => c.filter(p => p.data === data))
+  const completo = porCadastro.every(c => c.some(p => p.data === data))
+  const batidas = [...new Set(doDia.flatMap(p => p.batidas))].sort((a, b) => a - b)
+  const justificado = doDia.some(p => p.justificado_dia)
   return {
     data,
-    ok: doDia.length > 0 && doDia.every(p => p.ok),
-    batidas: [...new Set(doDia.flatMap(p => p.batidas))].sort((a, b) => a - b),
-    justificado_dia: doDia.some(p => p.justificado_dia),
+    ok: doDia.length > 0 && doDia.every(p => p.ok) && (completo || batidas.length > 0 || justificado),
+    batidas,
+    justificado_dia: justificado,
     sem_almoco: doDia.some(p => p.sem_almoco),
   }
 }
