@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { FormQuestion, FormSection, CultureQuestion } from '@/types'
+import { CaptchaTurnstile, captchaAtivo } from '@/components/captcha-turnstile'
 import { CheckCircle2, AlertCircle, Paperclip, X, Image, FileText, PartyPopper, ChevronRight } from 'lucide-react'
 
 interface Props {
@@ -165,6 +166,8 @@ export function CurriculoForm({ jobs, questions, sections, companyInfo: _company
   const [lgpd, setLgpd] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [captcha, setCaptcha] = useState('')
+  const [renovarCaptcha, setRenovarCaptcha] = useState(0)
   const errorRef = useRef<HTMLDivElement>(null)
 
   // Garante que a mensagem de erro fique VISÍVEL quando o envio é bloqueado —
@@ -447,10 +450,13 @@ export function CurriculoForm({ jobs, questions, sections, companyInfo: _company
           job_id: job_id || undefined,
           lgpd_accepted: true,
           answers: finalAnswers,
+          captcha: captchaAtivo ? captcha : undefined,
         }),
       })
       const data = await res.json()
       if (!res.ok || data.error) {
+        // O token do CAPTCHA só vale uma vez: qualquer recusa pede um novo.
+        if (captchaAtivo) setRenovarCaptcha(n => n + 1)
         setError(data.error || 'Ocorreu um erro. Tente novamente.')
         setSubmitting(false); return
       }
@@ -988,11 +994,14 @@ export function CurriculoForm({ jobs, questions, sections, companyInfo: _company
             </p>
           )}
 
+          {/* CAPTCHA (Cloudflare Turnstile): quase sempre invisível */}
+          <CaptchaTurnstile onToken={setCaptcha} renovar={renovarCaptcha} />
+
           {/* Button */}
           <Button
             type="submit"
             className="w-full h-12 text-base font-semibold rounded-xl"
-            disabled={submitting || !lgpd || Object.values(fileInfos).some(f => f?.uploading)}
+            disabled={submitting || !lgpd || Object.values(fileInfos).some(f => f?.uploading) || (captchaAtivo && !captcha)}
           >
             {submitting ? (
               <span className="flex items-center gap-2">

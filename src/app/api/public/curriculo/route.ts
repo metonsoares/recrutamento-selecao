@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { normalizePhone, normalizeEmail, generateToken } from '@/lib/helpers'
 import { enfileirarEProcessar } from '@/lib/fila-ia'
+import { captchaValido, MSG_CAPTCHA } from '@/lib/turnstile'
 
 interface CurriculoPayload {
   full_name: string
@@ -13,6 +14,7 @@ interface CurriculoPayload {
   job_id?: string
   lgpd_accepted: boolean
   answers: Record<string, string | string[]>
+  captcha?: string
 }
 
 /** Normaliza CPF removendo máscara para comparação */
@@ -45,16 +47,21 @@ export async function POST(req: NextRequest) {
     if (!phone?.trim()) return NextResponse.json({ error: 'Telefone é obrigatório.' }, { status: 400 })
     if (!lgpd_accepted) return NextResponse.json({ error: 'Aceite dos termos LGPD é obrigatório.' }, { status: 400 })
 
+    const ipAddress =
+      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      req.headers.get('x-real-ip') ||
+      null
+
+    // CAPTCHA antes de qualquer acesso ao banco: robô não chega a gravar candidato.
+    if (!(await captchaValido(body.captcha, ipAddress))) {
+      return NextResponse.json({ error: MSG_CAPTCHA }, { status: 400 })
+    }
+
     const supabase = await createSupabaseServiceClient()
 
     const phoneNormalized = normalizePhone(phone)
     const emailNormalized = email ? normalizeEmail(email) : null
     const cpfNormalized = cpf ? normalizeCPF(cpf) : null
-
-    const ipAddress =
-      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-      req.headers.get('x-real-ip') ||
-      null
 
     // ── Buscar candidato existente — prioridade: CPF > telefone ──────────────
     // Busca em duas passagens: primeiro ativos, depois soft-deleted.
