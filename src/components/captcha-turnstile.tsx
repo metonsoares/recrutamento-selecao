@@ -2,8 +2,8 @@
 import { useEffect, useRef, useState } from 'react'
 
 /**
- * CAPTCHA (Cloudflare Turnstile), invisível na maior parte das vezes: só
- * aparece quando a Cloudflare pede um clique. Mesmo padrão do Portal BDT.
+ * CAPTCHA (Cloudflare Turnstile), sempre visível ("Verificando…" e depois "Sucesso!"): só
+ * pede um clique quando a Cloudflare fica em dúvida. Mesmo padrão do Portal BDT.
  *
  * Sem NEXT_PUBLIC_TURNSTILE_SITE_KEY não aparece nada e a tela segue sem
  * token. O script vem direto da Cloudflare, sem dependência nova no projeto.
@@ -74,7 +74,7 @@ export function CaptchaTurnstile({
         if (!vivo || !caixa.current || !window.turnstile) return
         widget.current = window.turnstile.render(caixa.current, {
           sitekey: CHAVE_SITE,
-          appearance: 'interaction-only',
+          appearance: 'always',
           language: 'pt-br',
           callback: (t: string) => avisar.current(t),
           'expired-callback': () => avisar.current(''),
@@ -103,7 +103,8 @@ export function CaptchaTurnstile({
   if (!captchaAtivo) return null
   return (
     <div className="flex flex-col items-center">
-      <div ref={caixa} />
+      {/* Altura reservada (65px) para a tela não pular enquanto o script carrega. */}
+      <div ref={caixa} style={{ minHeight: 65 }} />
       {falhou && (
         <p role="alert" className="text-sm text-destructive text-center">
           Não foi possível carregar a verificação de segurança. Recarregue a página.

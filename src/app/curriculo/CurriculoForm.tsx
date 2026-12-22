@@ -994,7 +994,7 @@ export function CurriculoForm({ jobs, questions, sections, companyInfo: _company
             </p>
           )}
 
-          {/* CAPTCHA (Cloudflare Turnstile): quase sempre invisível */}
+          {/* CAPTCHA (Cloudflare Turnstile): sempre visível */}
           <CaptchaTurnstile onToken={setCaptcha} renovar={renovarCaptcha} />
 
           {/* Button */}
