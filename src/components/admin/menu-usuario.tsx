@@ -69,7 +69,9 @@ export function MenuUsuario({
     await fetch('/api/ver-como/encerrar', { method: 'POST', redirect: 'manual' }).catch(() => {})
     const supabase = createSupabaseBrowserClient()
     await supabase.auth.signOut()
-    router.push('/login')
+    // ?saiu=1: sem isso a tela de entrada mandaria ao Portal, que devolveria
+    // a pessoa logada de novo.
+    router.push('/login?saiu=1')
     router.refresh()
   }
 
