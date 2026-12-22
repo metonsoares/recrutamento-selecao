@@ -1,5 +1,6 @@
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { decryptToken } from '@/lib/helpers'
+import { jornadaDoDia, type JornadaDia } from '@/lib/rhid-jornada'
 
 /**
  * Cliente do RHiD (Control iD nuvem) — SOMENTE LEITURA.
@@ -183,6 +184,21 @@ export async function faltasPorDia(
   })
   for (const lista of datas.values()) lista.sort()
   return datas
+}
+
+/**
+ * Marcações de cada pessoa em cada dia (idPerson -> dias), da mesma apuração.
+ * `ini`/`fim` no formato yyyyMMdd. Dia que o RHiD não devolveu não aparece.
+ */
+export async function jornadasPorDia(
+  s: SessaoRhid, ids: number[], ini: string, fim: string,
+): Promise<Map<number, JornadaDia[]>> {
+  const out = new Map<number, JornadaDia[]>()
+  await percorrerApuracao(s, ids, ini, fim, (id, l) => {
+    const j = jornadaDoDia(l as Record<string, unknown>)
+    if (j) out.set(id, [...(out.get(id) ?? []), j])
+  })
+  return out
 }
 
 /** Lê a apuração em lotes (o RHiD devolve no máximo 50 pessoas por chamada). */

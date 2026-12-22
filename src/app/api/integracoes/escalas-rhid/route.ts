@@ -1,7 +1,9 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
-import { abrirSessaoRhid, cpfNormalizado, ErroRhid, listarPessoas, rhidLeitura } from '@/lib/rhid'
+import { abrirSessaoRhid, cpfNormalizado, ErroRhid, jornadasPorDia, listarPessoas, rhidLeitura } from '@/lib/rhid'
+import { juntarJornadas, type JornadaDia } from '@/lib/rhid-jornada'
+import { hojeIso, somarDias } from '@/lib/aviso-previo'
 import { janelasMensais } from '@/lib/mcp-rh/ponto'
 
 // Até 25 pessoas por chamada, duas leituras no RHiD cada.
@@ -24,6 +26,14 @@ export const maxDuration = 120
  *
  * Body: { candidate_ids: string[] (máx. 25), inicio: 'YYYY-MM-DD', fim: 'YYYY-MM-DD' (máx. 31 dias),
  *         data_saldo: 'YYYY-MM-DD' }
+ *
+ * Com `acao: 'batidas'` devolve só as marcações de dias já encerrados (máx. 7
+ * dias), para comparar com a escala publicada. Também SOMENTE LEITURA.
+ *   Body: { acao: 'batidas', candidate_ids, inicio, fim }
+ *   Resultado por pessoa: { candidate_id, encontrado, motivo?,
+ *     dias: [{ data, ok, batidas: [minutos desde 0h], justificado_dia, sem_almoco }] }
+ * O TIPO da justificativa não sai daqui: atestado e afastamento são dado de
+ * saúde. Dia que não pôde ser lido vem com `ok: false`, nunca como sem batida.
  */
 
 const LIMITE_PESSOAS = 25
@@ -68,12 +78,16 @@ export async function POST(req: NextRequest) {
     .map(String).filter(x => UUID.test(x))
   const inicio = String(body.inicio ?? '')
   const fim = String(body.fim ?? '')
+  const soBatidas = body.acao === 'batidas'
   const dataSaldo = String(body.data_saldo ?? '')
   if (ids.length === 0 || ids.length > LIMITE_PESSOAS) {
     return NextResponse.json({ error: `Envie de 1 a ${LIMITE_PESSOAS} funcionários.` }, { status: 400 })
   }
-  if (!DATA.test(inicio) || !DATA.test(fim) || !DATA.test(dataSaldo) || fim < inicio) {
+  if (!DATA.test(inicio) || !DATA.test(fim) || (!soBatidas && !DATA.test(dataSaldo)) || fim < inicio) {
     return NextResponse.json({ error: 'Datas inválidas.' }, { status: 400 })
+  }
+  if (soBatidas && (fim >= hojeIso() || somarDias(inicio, 6) < fim)) {
+    return NextResponse.json({ error: 'Período inválido: até 7 dias, todos já encerrados.' }, { status: 400 })
   }
   const janelas = janelasMensais(inicio, fim)
   if ((new Date(`${fim}T12:00:00Z`).getTime() - new Date(`${inicio}T12:00:00Z`).getTime()) / 864e5 > 31) {
@@ -100,6 +114,30 @@ export async function POST(req: NextRequest) {
 
     const sessao = await abrirSessaoRhid()
     const pessoas = await listarPessoas(sessao)
+
+    if (soBatidas) {
+      // O mesmo CPF pode ter mais de um cadastro (recontratação): lê todos, para
+      // o cadastro parado não virar falta.
+      const idsPorCpf = new Map<string, number[]>()
+      for (const p of pessoas) idsPorCpf.set(p.cpf, [...(idsPorCpf.get(p.cpf) ?? []), p.id])
+      const rhidIds = (id: string) => idsPorCpf.get(cpfPorCandidato.get(id) ?? '') ?? []
+      const todos = [...new Set(ids.flatMap(rhidIds))]
+      const jornadas = todos.length
+        ? await jornadasPorDia(sessao, todos, inicio.replace(/-/g, ''), fim.replace(/-/g, ''))
+        : new Map<number, JornadaDia[]>()
+      const dias: string[] = []
+      for (let d = inicio; d <= fim; d = somarDias(d, 1)) dias.push(d)
+
+      const resultados = ids.map(id => {
+        if (!cpfPorCandidato.has(id)) return { candidate_id: id, encontrado: false, motivo: 'sem_cpf' }
+        const meus = rhidIds(id)
+        if (meus.length === 0) return { candidate_id: id, encontrado: false, motivo: 'nao_encontrado' }
+        const partes = meus.map(x => jornadas.get(x) ?? [])
+        return { candidate_id: id, encontrado: true, dias: dias.map(d => juntarJornadas(d, partes)) }
+      })
+      return NextResponse.json({ gerado_em: new Date().toISOString(), inicio, fim, resultados })
+    }
+
     const idPorCpf = new Map<string, number>()
     for (const p of pessoas) if (!idPorCpf.has(p.cpf)) idPorCpf.set(p.cpf, p.id)
 
