@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { abrirSessaoRhid, cpfNormalizado, ErroRhid, jornadasPorDia, listarPessoas, rhidLeitura } from '@/lib/rhid'
-import { juntarJornadas, type JornadaDia } from '@/lib/rhid-jornada'
+import { juntarJornadas, moverMadrugada, type JornadaDia } from '@/lib/rhid-jornada'
 import { hojeIso, somarDias } from '@/lib/aviso-previo'
 import { janelasMensais } from '@/lib/mcp-rh/ponto'
 
@@ -122,18 +122,20 @@ export async function POST(req: NextRequest) {
       for (const p of pessoas) idsPorCpf.set(p.cpf, [...(idsPorCpf.get(p.cpf) ?? []), p.id])
       const rhidIds = (id: string) => idsPorCpf.get(cpfPorCandidato.get(id) ?? '') ?? []
       const todos = [...new Set(ids.flatMap(rhidIds))]
+      // Um dia a mais: a saída depois da meia-noite fica registrada no dia seguinte.
+      const ate = somarDias(fim, 1)
       const jornadas = todos.length
-        ? await jornadasPorDia(sessao, todos, inicio.replace(/-/g, ''), fim.replace(/-/g, ''))
+        ? await jornadasPorDia(sessao, todos, inicio.replace(/-/g, ''), ate.replace(/-/g, ''))
         : new Map<number, JornadaDia[]>()
       const dias: string[] = []
-      for (let d = inicio; d <= fim; d = somarDias(d, 1)) dias.push(d)
+      for (let d = inicio; d <= ate; d = somarDias(d, 1)) dias.push(d)
 
       const resultados = ids.map(id => {
         if (!cpfPorCandidato.has(id)) return { candidate_id: id, encontrado: false, motivo: 'sem_cpf' }
         const meus = rhidIds(id)
         if (meus.length === 0) return { candidate_id: id, encontrado: false, motivo: 'nao_encontrado' }
         const partes = meus.map(x => jornadas.get(x) ?? [])
-        return { candidate_id: id, encontrado: true, dias: dias.map(d => juntarJornadas(d, partes)) }
+        return { candidate_id: id, encontrado: true, dias: moverMadrugada(dias.map(d => juntarJornadas(d, partes))) }
       })
       return NextResponse.json({ gerado_em: new Date().toISOString(), inicio, fim, resultados })
     }

@@ -102,3 +102,26 @@ export function juntarJornadas(data: string, porCadastro: JornadaDia[][]): Jorna
     sem_almoco: doDia.some(p => p.sem_almoco),
   }
 }
+
+/**
+ * Batida antes desta hora é a saída do turno da véspera: o RHiD a registra no
+ * dia do calendário. Nenhum turno publicado começa de madrugada.
+ */
+const FIM_DA_MADRUGADA_MIN = 4 * 60
+
+/**
+ * Devolve `dias` com cada saída depois da meia-noite no dia em que o turno
+ * começou. `dias` precisa ter um dia A MAIS no fim, que só empresta a madrugada
+ * e não volta no resultado. Número ímpar de batidas sem poder ler o dia seguinte
+ * é falha: a saída pode estar lá.
+ */
+export function moverMadrugada(dias: JornadaDia[]): JornadaDia[] {
+  return dias.slice(0, -1).map((d, i) => {
+    const seguinte = dias[i + 1]
+    const batidas = [...new Set([
+      ...d.batidas.filter(m => m >= FIM_DA_MADRUGADA_MIN),
+      ...seguinte.batidas.filter(m => m < FIM_DA_MADRUGADA_MIN).map(m => m + 1440),
+    ])].sort((a, b) => a - b)
+    return { ...d, ok: d.ok && (seguinte.ok || batidas.length % 2 === 0), batidas }
+  })
+}
