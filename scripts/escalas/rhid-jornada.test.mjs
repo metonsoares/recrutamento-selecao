@@ -2,7 +2,7 @@
 // Uso: node --test scripts/escalas/rhid-jornada.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { jornadaDoDia, juntarJornadas } from '../../src/lib/rhid-jornada.ts'
+import { jornadaDoDia, juntarJornadas, moverMadrugada } from '../../src/lib/rhid-jornada.ts'
 
 const D = '20261221'
 const bat = (hhmm, extra = {}, dia = D) => ({ _typeClassification: 'N', dateTimeStr: `${dia}${hhmm}`, ...extra })
@@ -64,4 +64,27 @@ test('folga retirada não justifica; compensação lançada à mão, sim', () =>
   assert.equal(dia([bat('0800', { _typeClassification: 'F' })], { folga: false, idAfdChangeFolga: 9 }).justificado_dia, false)
   assert.equal(dia([], { compensado: true, idAfdChangeCompensacao: 9 }).justificado_dia, true)
   assert.equal(dia([], { compensado: true }).justificado_dia, false)
+})
+const J = (data, batidas, ok = true) => ({ data, ok, batidas, justificado_dia: false, sem_almoco: false })
+test('saída depois da meia-noite volta para o dia em que o turno começou', () => {
+  const r = moverMadrugada([J('2026-12-18', [905, 1149, 1237]), J('2026-12-19', [24, 908, 1129, 1194, 1416]), J('2026-12-20', [])])
+  assert.deepEqual(r.map(d => d.data), ['2026-12-18', '2026-12-19'])
+  assert.deepEqual(r.map(d => d.batidas), [[905, 1149, 1237, 1464], [908, 1129, 1194, 1416]])
+})
+test('madrugada: não duplica, 4h já é do próprio dia, e quem só saiu de madrugada fica sem batida', () => {
+  assert.deepEqual(moverMadrugada([J('a', [1080, 1453]), J('b', [13, 240])])[0].batidas, [1080, 1453])
+  assert.deepEqual(moverMadrugada([J('a', [240, 600]), J('b', [])])[0].batidas, [240, 600])
+  assert.deepEqual(moverMadrugada([J('a', [13]), J('b', [])])[0].batidas, [])
+})
+test('dia seguinte ilegível só invalida jornada sem par', () => {
+  assert.equal(moverMadrugada([J('a', [905, 1149, 1237]), J('b', [], false)])[0].ok, false)
+  assert.equal(moverMadrugada([J('a', [905, 1237]), J('b', [], false)])[0].ok, true)
+  assert.equal(moverMadrugada([J('a', [], false), J('b', [])])[0].ok, false)
+})
+test('saída de madrugada não anula a folga lançada no dia', () => {
+  const folga = { folga: true, idAfdChangeFolga: 9 }
+  const sabado = dia([bat('0013')], folga)
+  assert.equal(sabado.justificado_dia, true)
+  assert.equal(dia([bat('0013'), bat('0900'), bat('1700')], folga).justificado_dia, false)
+  assert.deepEqual(moverMadrugada([sabado, J('b', [])])[0], { ...sabado, batidas: [] })
 })
