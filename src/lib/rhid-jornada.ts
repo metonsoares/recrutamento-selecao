@@ -29,6 +29,12 @@ export interface JornadaDia {
   sem_almoco: boolean
 }
 
+/**
+ * Batida antes desta hora é a saída do turno da véspera: o RHiD a registra no
+ * dia do calendário. Nenhum turno publicado começa de madrugada.
+ */
+export const FIM_DA_MADRUGADA_MIN = 4 * 60
+
 function diaDe(v: unknown): string | null {
   const m = String(v ?? '').match(/^(\d{4})-?(\d{2})-?(\d{2})/)
   return m ? `${m[1]}-${m[2]}-${m[3]}` : null
@@ -73,13 +79,15 @@ export function jornadaDoDia(linha: Json): JornadaDia | null {
     batidas.add(min)
   }
 
+  // A saída da véspera, de madrugada, não anula a folga deste dia.
+  const trabalhou = [...batidas].some(m => m >= FIM_DA_MADRUGADA_MIN)
   const lancado = (linha.folga === true && linha.idAfdChangeFolga != null)
     || (linha.compensado === true && linha.idAfdChangeCompensacao != null)
   return {
     data,
     ok: true,
     batidas: [...batidas].sort((a, b) => a - b),
-    justificado_dia: (justificado && !falta) || (batidas.size === 0 && lancado),
+    justificado_dia: (justificado && !falta) || (!trabalhou && lancado),
     sem_almoco: semAlmoco,
   }
 }
@@ -102,12 +110,6 @@ export function juntarJornadas(data: string, porCadastro: JornadaDia[][]): Jorna
     sem_almoco: doDia.some(p => p.sem_almoco),
   }
 }
-
-/**
- * Batida antes desta hora é a saída do turno da véspera: o RHiD a registra no
- * dia do calendário. Nenhum turno publicado começa de madrugada.
- */
-const FIM_DA_MADRUGADA_MIN = 4 * 60
 
 /**
  * Devolve `dias` com cada saída depois da meia-noite no dia em que o turno

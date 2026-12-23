@@ -81,3 +81,10 @@ test('dia seguinte ilegível só invalida jornada sem par', () => {
   assert.equal(moverMadrugada([J('a', [905, 1237]), J('b', [], false)])[0].ok, true)
   assert.equal(moverMadrugada([J('a', [], false), J('b', [])])[0].ok, false)
 })
+test('saída de madrugada não anula a folga lançada no dia', () => {
+  const folga = { folga: true, idAfdChangeFolga: 9 }
+  const sabado = dia([bat('0013')], folga)
+  assert.equal(sabado.justificado_dia, true)
+  assert.equal(dia([bat('0013'), bat('0900'), bat('1700')], folga).justificado_dia, false)
+  assert.deepEqual(moverMadrugada([sabado, J('b', [])])[0], { ...sabado, batidas: [] })
+})
