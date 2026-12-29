@@ -75,6 +75,8 @@ function DocRow({
   const isNA = state.not_applicable
   const files = state.files ?? []
   const isDone = isNA || files.length > 0
+  // Campo opcional vazio não é pendência: fica neutro, sem o amarelo.
+  const opcionalVazio = !!doc.opcional && !isDone
 
   async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -123,6 +125,7 @@ function DocRow({
     <div className={`rounded-xl border p-3 transition-all ${
       isNA       ? 'bg-gray-50 border-gray-200' :
       isDone     ? 'bg-emerald-50 border-emerald-200' :
+      opcionalVazio ? 'bg-white border-gray-200' :
                    'bg-amber-50/60 border-amber-200'
     }`}>
       {/* Header */}
@@ -131,10 +134,12 @@ function DocRow({
         <span className={`shrink-0 mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
           isNA   ? 'bg-gray-200 text-gray-500' :
           isDone ? 'bg-emerald-100 text-emerald-700' :
+          opcionalVazio ? 'bg-gray-100 text-gray-500' :
                    'bg-amber-100 text-amber-700'
         }`}>
           {isNA ? 'N/A' : isDone
             ? <><CheckCircle2 className="w-2.5 h-2.5" />Enviado</>
+            : opcionalVazio ? 'Opcional'
             : <><Clock className="w-2.5 h-2.5" />Pendente</>}
         </span>
 
@@ -427,11 +432,14 @@ export function DocumentosTab({ candidateId, initialDocs, showDesligamento = fal
   const docsVisiveis = COMPANY_DOCS.filter(d =>
     (!d.soIntermitente || intermitente) && !(freelancer && d.semFreelancer))
 
-  const done = docsVisiveis.filter(d => {
+  // O opcional aparece na lista, mas não conta: "13/13 concluídos" continua
+  // sendo sobre o que é obrigatório.
+  const docsContados = docsVisiveis.filter(d => !d.opcional)
+  const done = docsContados.filter(d => {
     const s = docs[d.key]
     return s?.not_applicable || (s?.files?.length ?? 0) > 0
   }).length
-  const total = docsVisiveis.length
+  const total = docsContados.length
 
   return (
     <div className="max-w-3xl space-y-4">

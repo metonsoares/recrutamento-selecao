@@ -42,6 +42,11 @@ export interface DocEmpresaDef {
   max?: number
   soIntermitente?: boolean
   semFreelancer?: boolean
+  /**
+   * Campo livre: nunca é pendência e fica fora da contagem de "concluídos".
+   * Quem não tem nada a anexar não deve ver a ficha como incompleta.
+   */
+  opcional?: boolean
 }
 
 /** Documentos que a EMPRESA entrega/assina (aba Documentos). */
@@ -63,6 +68,9 @@ export const DOCS_EMPRESA: DocEmpresaDef[] = [
   { key: 'acrm_geral',          label: 'Termo entrega geral',                           multiple: true,  na: true,  max: 10 },
   { key: 'acrm_escala',         label: 'Acordo individual de escala 12×36',             multiple: false, na: true, semFreelancer: true },
   { key: 'premio_caju',         label: 'Prêmio Caju',                                    multiple: true,  na: true, max: 10, semFreelancer: true },
+  // Pedido do dono em 29/12/2026: o que não cabe nos campos acima. Vale para
+  // qualquer vínculo e não entra na contagem (nem em doc-pendency).
+  { key: 'documentos_complementares', label: 'Documentos complementares',         multiple: true,  na: false, max: 20, opcional: true },
 ]
 
 const ROTULOS: Record<string, string> = Object.fromEntries(
