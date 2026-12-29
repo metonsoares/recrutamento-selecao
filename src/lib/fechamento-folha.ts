@@ -53,6 +53,8 @@ export interface LinhaFechamento {
   horas_100: number
   adicional_noturno: number
   gratificacao: number
+  /** prêmios lançados no mês (não é o Prêmio Caju) */
+  premio: number
   /** valor do adicional de cargo de confiança lançado no mês */
   confianca_valor: number
   /** valor da quebra de caixa lançada no mês (já com o desconto) */
@@ -65,7 +67,7 @@ export interface EmpresaOpcao { id: string; nome: string }
 /** Só os lançamentos, para somar por colaborador sem repetir onze zeros. */
 type Lancamentos = Pick<LinhaFechamento,
   'domingos' | 'feriados' | 'avarias' | 'adiantamento' | 'estorno' | 'horas_normais' | 'horas_50'
-  | 'horas_100' | 'adicional_noturno' | 'gratificacao' | 'confianca_valor' | 'quebra_valor' | 'atrasos'>
+  | 'horas_100' | 'adicional_noturno' | 'gratificacao' | 'premio' | 'confianca_valor' | 'quebra_valor' | 'atrasos'>
 
 /** "R$ 1.234,56" -> 1234.56 (o salario da ficha e texto). */
 function paraNumero(v: string | null): number {
@@ -87,7 +89,7 @@ function percentualDoSalario(salario: string | null, percentual: number): number
 function lancamentosZerados(): Lancamentos {
   return {
     domingos: 0, feriados: 0, avarias: 0, adiantamento: 0, estorno: 0, horas_normais: 0,
-    horas_50: 0, horas_100: 0, adicional_noturno: 0, gratificacao: 0,
+    horas_50: 0, horas_100: 0, adicional_noturno: 0, gratificacao: 0, premio: 0,
     confianca_valor: 0, quebra_valor: 0, atrasos: 0,
   }
 }
@@ -179,6 +181,7 @@ export async function montarFechamento(competencia: string): Promise<{
       case 'adiantamento-salarial': atual.adiantamento += n(i.valor); break
       case 'estornos': atual.estorno += n(i.valor); break
       case 'gratificacao': atual.gratificacao += n(i.valor); break
+      case 'premio': atual.premio += n(i.valor); break
       case 'cargo-confianca': atual.confianca_valor += n(i.valor); break
       case 'quebra-caixa': atual.quebra_valor += n(i.valor); break
       case 'domingos-feriados':

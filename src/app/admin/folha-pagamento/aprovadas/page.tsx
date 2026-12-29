@@ -35,7 +35,7 @@ export default async function FolhasAprovadasPage({
   // falharam silenciosamente neste projeto.
   const { data: itens } = cicloIds.length
     ? await supabase.from('fechamento_itens')
-        .select('ciclo_id, candidate_id, nome, cargo, vinculo, dias_trabalhados, faltas, afastamento_dias, vale_transporte, mensalidade_sindical, gorjeta, cargo_confianca, insalubridade_20, quebra_caixa_15, salario, comentario, domingos, feriados, avarias, adiantamento, estorno, horas_normais, horas_50, horas_100, adicional_noturno, gratificacao, confianca_valor, quebra_valor, atrasos')
+        .select('ciclo_id, candidate_id, nome, cargo, vinculo, dias_trabalhados, faltas, afastamento_dias, vale_transporte, mensalidade_sindical, gorjeta, cargo_confianca, insalubridade_20, quebra_caixa_15, salario, comentario, domingos, feriados, avarias, adiantamento, estorno, horas_normais, horas_50, horas_100, adicional_noturno, gratificacao, premio, confianca_valor, quebra_valor, atrasos')
         .in('ciclo_id', cicloIds)
     : { data: [] as Record<string, unknown>[] }
 
@@ -68,6 +68,7 @@ export default async function FolhasAprovadasPage({
       horas_100: Number(i.horas_100) || 0,
       adicional_noturno: Number(i.adicional_noturno) || 0,
       gratificacao: Number(i.gratificacao) || 0,
+      premio: Number(i.premio) || 0,
       confianca_valor: Number(i.confianca_valor) || 0,
       quebra_valor: Number(i.quebra_valor) || 0,
       atrasos: Number(i.atrasos) || 0,

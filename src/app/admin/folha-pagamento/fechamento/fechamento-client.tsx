@@ -175,7 +175,7 @@ export function FechamentoClient({
   const CABECALHO = [
     'Colaborador', 'Empresa', 'Vínculo', 'Dias trabalhados', 'Dias de férias', 'Vale transporte', 'Faltas', 'Afastado (dias)',
     'Domingos', 'Feriados', 'Mensalidade sindical', 'Avarias', 'Adiantamento salarial', 'Estorno',
-    'Horas normais', 'Horas 50%', 'Horas 100%', 'Adicional noturno 20%', 'Atrasos', 'Gratificação',
+    'Horas normais', 'Horas 50%', 'Horas 100%', 'Adicional noturno 20%', 'Atrasos', 'Gratificação', 'Prêmio',
     'Insalubridade 20%', 'Cargo de confiança', 'Quebra de caixa', 'Gorjeta',
     'Salário', 'Comentário',
   ]
@@ -260,6 +260,7 @@ export function FechamentoClient({
       { titulo: 'Estorno', alinhamento: 'center', valor: l => dinheiro(l.estorno) },
       { titulo: 'Horas extras', alinhamento: 'left', valor: l => resumoHoras(l) },
       { titulo: 'Gratif.', alinhamento: 'center', valor: l => dinheiro(l.gratificacao) },
+      { titulo: 'Prêmio', alinhamento: 'center', valor: l => dinheiro(l.premio) },
       { titulo: 'Insal.', alinhamento: 'center', valor: l => simNaoTexto(l.insalubridade_20) },
       { titulo: 'Confiança', alinhamento: 'center', valor: l => dinheiro(l.confianca_valor) },
       { titulo: 'Quebra', alinhamento: 'center', valor: l => dinheiro(l.quebra_valor) },
@@ -292,7 +293,7 @@ export function FechamentoClient({
       l.avarias, l.adiantamento, l.estorno,
       formatarHoras(l.horas_normais), formatarHoras(l.horas_50), formatarHoras(l.horas_100),
       formatarHoras(l.adicional_noturno), formatarHoras(l.atrasos),
-      l.gratificacao, simNaoTexto(l.insalubridade_20), l.confianca_valor, l.quebra_valor,
+      l.gratificacao, l.premio, simNaoTexto(l.insalubridade_20), l.confianca_valor, l.quebra_valor,
       l.gorjeta, paraNumero(l.salario), comentarioDe(l),
     ])
     const sufixo = nomeEmpresa ? '-' + nomeEmpresa.replace(/[^\w]+/g, '-') : ''
@@ -510,6 +511,7 @@ export function FechamentoClient({
                 <th className="px-2 py-2 font-semibold text-right min-w-[88px] break-words">Estorno</th>
                 <th className="px-2 py-2 font-semibold text-center min-w-[136px] break-words">Horas extras</th>
                 <th className="px-2 py-2 font-semibold text-right min-w-[104px] break-words">Gratificação</th>
+                <th className="px-2 py-2 font-semibold text-right min-w-[104px] break-words">Prêmio</th>
                 <th className="px-2 py-2 font-semibold text-center min-w-[112px] break-words">Insalubridade 20%</th>
                 <th className="px-2 py-2 font-semibold text-right min-w-[104px] break-words">Cargo de confiança</th>
                 <th className="px-2 py-2 font-semibold text-right min-w-[96px] break-words">Quebra de caixa</th>
@@ -615,6 +617,9 @@ export function FechamentoClient({
                   <td className="px-2 py-2 text-right whitespace-nowrap">
                     {l.gratificacao > 0 && <span className="font-medium text-emerald-700">{brl(l.gratificacao)}</span>}
                   </td>
+                  <td className="px-2 py-2 text-right whitespace-nowrap">
+                    {l.premio > 0 && <span className="font-medium text-emerald-700">{brl(l.premio)}</span>}
+                  </td>
                   <td className="px-2 py-2 text-center">
                     {l.insalubridade_20 === true && <SimNao v={true} />}
                   </td>
@@ -659,7 +664,7 @@ export function FechamentoClient({
               ))}
               {filtradas.length === 0 && (
                 <tr>
-                  <td colSpan={19} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                  <td colSpan={20} className="px-4 py-10 text-center text-sm text-muted-foreground">
                     Nenhum colaborador neste filtro.
                   </td>
                 </tr>

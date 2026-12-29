@@ -15,6 +15,7 @@ export type TipoLancamento =
   | 'domingos-feriados'
   | 'horas-extras'
   | 'gratificacao'
+  | 'premio'
   | 'cargo-confianca'
   | 'insalubridade'
   | 'quebra-caixa'
@@ -156,6 +157,16 @@ export const LANCAMENTOS: Record<TipoLancamento, ConfigLancamento> = {
     colunas: [],
     temValor: true,
   },
+  // Mesmo molde da gratificação, rubrica própria na folha. Não confundir com
+  // o Prêmio Caju, que tem tela e regra próprias.
+  'premio': {
+    slug: 'premio',
+    perfis: ['master'],
+    titulo: 'Prêmio',
+    descricao: 'Prêmios do período. Aprovar registra o mês.',
+    colunas: [],
+    temValor: true,
+  },
   'cargo-confianca': {
     slug: 'cargo-confianca',
     perfis: ['master'],
@@ -193,7 +204,7 @@ export const LANCAMENTOS: Record<TipoLancamento, ConfigLancamento> = {
 
 /** Ordem em que aparecem no menu. */
 export const ORDEM_LANCAMENTOS: TipoLancamento[] = [
-  'avarias', 'adiantamento-salarial', 'estornos', 'domingos-feriados', 'horas-extras', 'gratificacao',
+  'avarias', 'adiantamento-salarial', 'estornos', 'domingos-feriados', 'horas-extras', 'gratificacao', 'premio',
   'cargo-confianca', 'insalubridade', 'quebra-caixa',
 ]
 

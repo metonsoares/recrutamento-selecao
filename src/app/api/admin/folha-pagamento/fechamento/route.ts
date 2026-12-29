@@ -158,6 +158,7 @@ export async function POST(req: NextRequest) {
           horas_100: l.horas_100,
           adicional_noturno: l.adicional_noturno,
           gratificacao: l.gratificacao,
+          premio: l.premio,
           confianca_valor: l.confianca_valor,
           quebra_valor: l.quebra_valor,
           atrasos: l.atrasos,

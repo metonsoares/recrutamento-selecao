@@ -174,6 +174,7 @@ export interface LinhaNossa {
   confianca_valor: number
   quebra_valor: number
   gratificacao: number
+  premio: number
   adiantamento: number
   avarias: number
   estorno: number
@@ -285,6 +286,8 @@ const PADROES = {
   quebra: /quebra\s*de\s*caixa/i,
   // Gratificação avulsa é a que NÃO é de função.
   gratificacao: /gratifica[çc][ãa]o(?!.*fun[çc][ãa]o)/i,
+  // Prêmio avulso; o Prêmio Caju é pago no cartão e não é rubrica da folha.
+  premio: /pr[êe]mio(?!.*caju)/i,
   adiantamento: /adiantamento|vale\s*sal[áa]rio/i,
   avarias: /avaria|desconto\s*de\s*danos|quebra\s*de\s*material/i,
   // Estorno é rubrica própria; sem este padrão ela cairia em "sem par" na
@@ -406,6 +409,7 @@ export function conferirFolha(
       compararValor('Quebra de caixa', n.quebra_valor, somaDe(f, PADROES.quebra))
     }
     if (n.gratificacao > 0) compararValor('Gratificação', n.gratificacao, somaDe(f, PADROES.gratificacao))
+    if (n.premio > 0) compararValor('Prêmio', n.premio, somaDe(f, PADROES.premio))
     if (n.adiantamento > 0) compararValor('Adiantamento salarial', n.adiantamento, somaDe(f, PADROES.adiantamento))
     if (n.avarias > 0) compararValor('Avarias', n.avarias, somaDe(f, PADROES.avarias))
     if (n.estorno > 0) compararValor('Estorno', n.estorno, somaDe(f, PADROES.estorno))
