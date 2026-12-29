@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
-import { requireMasterApi } from '@/lib/auth-guard'
+import { requireAnyRoleApi } from '@/lib/auth-guard'
+import { getEffectiveRole } from '@/lib/portal-perfil'
+import { PERFIS_TEMPLATES } from '@/lib/templates-acesso'
 
 const MAX_SIZE = 15 * 1024 * 1024 // 15 MB
 const ALLOWED = [
@@ -23,8 +25,10 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const denied = await requireMasterApi()
+    const denied = await requireAnyRoleApi(PERFIS_TEMPLATES)
     if (denied) return denied
+    // Quem cadastrou decide quem enxerga e quem altera depois (templates-acesso).
+    const { user, role } = await getEffectiveRole()
     const formData = await req.formData()
     const file = formData.get('file') as File | null
     const name = (formData.get('name') as string | null)?.trim()
@@ -46,6 +50,7 @@ export async function POST(req: NextRequest) {
 
     const { data, error } = await supabase.from('contract_templates').insert({
       name, empresa, file_url: urlData.publicUrl, file_name: file.name, file_path: path, file_type: ext,
+      created_by_role: role, created_by_email: user?.email ?? null,
     }).select().single()
     if (error) return NextResponse.json({ error: error.message }, { status: 400 })
 

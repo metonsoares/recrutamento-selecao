@@ -391,7 +391,7 @@ function SidebarContent({
               <Link href="/admin/documentos-empresa/folhas-analiticas" onClick={go} className={cn(DEEP_BASE, pathname.startsWith('/admin/documentos-empresa/folhas-analiticas') ? DEEP_ACTIVE : DEEP_DEFAULT)}>
                 <FileSpreadsheet className="w-3 h-3 shrink-0 opacity-50" />Folhas analíticas
               </Link>
-              {isMaster && (
+              {(isMaster || isGestorRh) && (
                 <Link href="/admin/documentos-empresa/templates" onClick={go} className={cn(DEEP_BASE, pathname.startsWith('/admin/documentos-empresa/templates') ? DEEP_ACTIVE : DEEP_DEFAULT)}>
                   <FileSignature className="w-3 h-3 shrink-0 opacity-50" />Templates
                 </Link>

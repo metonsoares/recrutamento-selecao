@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { formatDate } from '@/lib/helpers'
 import { guessSource } from '@/lib/template-vars'
+import { rhGerenciaTemplate } from '@/lib/templates-acesso'
 import { abrirArquivoAssinado } from '@/lib/abrir-arquivo'
 import { baixarArquivo } from '@/lib/xlsx'
 
@@ -21,9 +22,11 @@ export interface ContractTemplate {
   file_path: string | null
   file_type: string | null
   created_at: string
+  /** Perfil de quem cadastrou; vazio nos modelos antigos (todos do Master). */
+  created_by_role?: string | null
 }
 
-interface Props { initialTemplates: ContractTemplate[]; companyOptions: string[] }
+interface Props { initialTemplates: ContractTemplate[]; companyOptions: string[]; ehMaster: boolean }
 
 // ─── Mapeamento de variáveis ────────────────────────────────────────────────
 // Campos do sistema disponíveis para associação
@@ -55,7 +58,9 @@ const MANUAL_TYPES: { value: string; label: string }[] = [
 
 interface MapRow { key: string; label: string; tags: string[]; source: string; type: string }
 
-export function TemplatesManager({ initialTemplates, companyOptions }: Props) {
+export function TemplatesManager({ initialTemplates, companyOptions, ehMaster }: Props) {
+  // Mesma regra das rotas: o Gestor RH só altera o que o RH cadastrou.
+  const podeGerenciar = (t: ContractTemplate) => ehMaster || rhGerenciaTemplate(t)
   const [templates, setTemplates] = useState<ContractTemplate[]>(initialTemplates)
   const [gerandoFicha, setGerandoFicha] = useState(false)
 
@@ -265,6 +270,7 @@ export function TemplatesManager({ initialTemplates, companyOptions }: Props) {
                 <p className="text-sm font-semibold text-gray-900 truncate">{t.name}</p>
                 <p className="text-[12px] text-muted-foreground truncate">
                   {t.empresa ? `${t.empresa} · ` : ''}{(t.file_type || '').toUpperCase()} · {formatDate(t.created_at)}
+                  {ehMaster && t.created_by_role === 'gestor_rh' ? ' · adicionado pelo Gestor RH' : ''}
                 </p>
               </div>
               {t.file_url && (
@@ -273,21 +279,25 @@ export function TemplatesManager({ initialTemplates, companyOptions }: Props) {
                   target="_blank" rel="noreferrer"
                   className="p-1.5 rounded-lg text-gray-400 hover:text-primary hover:bg-primary/5" title="Visualizar (formatação original)"><Eye className="w-4 h-4" /></a>
               )}
-              {t.file_type !== 'pdf' && (
+              {t.file_type !== 'pdf' && podeGerenciar(t) && (
                 <button onClick={() => openMapping({ id: t.id, name: t.name })}
                   className="p-1.5 rounded-lg text-gray-400 hover:text-primary hover:bg-primary/5" title="Associar campos (variáveis)"><Braces className="w-4 h-4" /></button>
               )}
-              <button onClick={() => openEdit(t)}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-primary hover:bg-primary/5" title="Editar"><Pencil className="w-4 h-4" /></button>
+              {podeGerenciar(t) && (
+                <button onClick={() => openEdit(t)}
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-primary hover:bg-primary/5" title="Editar"><Pencil className="w-4 h-4" /></button>
+              )}
               {t.file_url && (
                 <a href={t.file_url ?? undefined} onClick={e => abrirArquivoAssinado(e, { url: t.file_url, path: t.file_path, name: t.file_name })}
                   target="_blank" rel="noreferrer" download
                   className="p-1.5 rounded-lg text-gray-400 hover:text-primary hover:bg-primary/5" title="Baixar"><Download className="w-4 h-4" /></a>
               )}
-              <button onClick={() => handleDelete(t.id)} disabled={deletingId === t.id}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50" title="Remover">
-                {deletingId === t.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-              </button>
+              {podeGerenciar(t) && (
+                <button onClick={() => handleDelete(t.id)} disabled={deletingId === t.id}
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50" title="Remover">
+                  {deletingId === t.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                </button>
+              )}
             </div>
           ))}
         </div>

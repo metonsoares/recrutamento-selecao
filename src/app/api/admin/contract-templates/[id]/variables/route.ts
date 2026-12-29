@@ -3,7 +3,7 @@ import mammoth from 'mammoth'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { groupVariables } from '@/lib/template-vars'
 import { baixarTemplate } from '@/lib/docx-generate'
-import { requireMasterApi } from '@/lib/auth-guard'
+import { exigirGestaoDoTemplate } from '@/lib/templates-acesso-server'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -47,9 +47,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const denied = await requireMasterApi()
-    if (denied) return denied
     const { id } = await params
+    const denied = await exigirGestaoDoTemplate(id)
+    if (denied) return denied
     const { mappings } = await req.json()
     if (!mappings || typeof mappings !== 'object') {
       return NextResponse.json({ error: 'Mapeamento inválido.' }, { status: 400 })
