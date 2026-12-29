@@ -120,6 +120,8 @@ export function arquivosDoContratoAnterior(h: FichaArquivada): AnexoDoContrato[]
     admissional?: { date?: string; file?: ArquivoAnexo | null }
     periodicos?: { date?: string; file?: ArquivoAnexo | null }[]
     demissional?: { date?: string; file?: ArquivoAnexo | null }
+    mudanca_risco?: { date?: string; file?: ArquivoAnexo | null }[]
+    afastamentos?: { afastamento_date?: string; afastamento_file?: ArquivoAnexo | null; retorno_date?: string; retorno_file?: ArquivoAnexo | null }[]
   }
   const comData = (nome: string, d?: string) => (d && /^\d{4}-\d{2}-\d{2}/.test(d) ? `${nome} ${dataBr(d)}` : nome)
   incluir('ASOs', comData('Admissional', aso.admissional?.date), aso.admissional?.file)
@@ -127,6 +129,11 @@ export function arquivosDoContratoAnterior(h: FichaArquivada): AnexoDoContrato[]
   for (const f of h.docs?.atestado_admissional?.files ?? []) incluir('ASOs', 'Atestado admissional', f)
   for (const p of aso.periodicos ?? []) incluir('ASOs', comData('Periódico', p?.date), p?.file)
   incluir('ASOs', comData('Demissional', aso.demissional?.date), aso.demissional?.file)
+  for (const m of aso.mudanca_risco ?? []) incluir('ASOs', comData('Mudança de risco', m?.date), m?.file)
+  for (const a of aso.afastamentos ?? []) {
+    incluir('ASOs', comData('Afastamento', a?.afastamento_date), a?.afastamento_file)
+    incluir('ASOs', comData('Retorno ao trabalho', a?.retorno_date), a?.retorno_file)
+  }
 
   const contrato = (anterior.contract_data ?? {}) as {
     rg_cpf_file?: ArquivoAnexo | null

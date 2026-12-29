@@ -134,10 +134,17 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       admissional?: { date?: string; file?: Anexo }
       periodicos?: { date?: string; file?: Anexo }[]
       demissional?: { date?: string; file?: Anexo }
+      mudanca_risco?: { date?: string; file?: Anexo }[]
+      afastamentos?: { afastamento_date?: string; afastamento_file?: Anexo; retorno_date?: string; retorno_file?: Anexo }[]
     } | null
     incluir('ASOs', `Admissional${aso?.admissional?.date ? ' ' + aso.admissional.date : ''}`, aso?.admissional?.file)
     for (const p of aso?.periodicos ?? []) incluir('ASOs', `Periódico${p.date ? ' ' + p.date : ''}`, p.file)
     incluir('ASOs', `Demissional${aso?.demissional?.date ? ' ' + aso.demissional.date : ''}`, aso?.demissional?.file)
+    for (const m of aso?.mudanca_risco ?? []) incluir('ASOs', `Mudança de risco${m.date ? ' ' + m.date : ''}`, m.file)
+    for (const a of aso?.afastamentos ?? []) {
+      incluir('ASOs', `Afastamento${a.afastamento_date ? ' ' + a.afastamento_date : ''}`, a.afastamento_file)
+      incluir('ASOs', `Retorno ao trabalho${a.retorno_date ? ' ' + a.retorno_date : ''}`, a.retorno_file)
+    }
 
     // Contratos já encerrados (a pessoa foi admitida de novo): uma pasta para cada.
     const nomeDaEmpresa = (companyId?: string | null) => {

@@ -801,7 +801,6 @@ export default async function CandidatePage({
         <AsosTab
           key={marcaContrato}
           candidateId={id}
-          isDesligado={isDesligado}
           initialData={(latestApp?.aso_data as AsoData | null) ?? null}
           admissionalFile={(() => {
             const d = (admForm?.docs as Record<string, { files?: { url: string; name: string; path: string }[] }> | undefined)?.atestado_admissional
