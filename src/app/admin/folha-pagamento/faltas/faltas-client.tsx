@@ -141,7 +141,7 @@ async function lerFaltasRhid(competencia: string, linhas: LinhaFalta[]): Promise
 }
 
 export function FaltasClient({
-  competencia, linhas, empresas, aprovacao, manualAprovado, aposAprovacao,
+  competencia, linhas, empresas, aprovacao, manualAprovado, aposAprovacao, lidoEm,
 }: {
   competencia: string
   linhas: LinhaFalta[]
@@ -151,6 +151,8 @@ export function FaltasClient({
   manualAprovado: Record<string, number>
   /** Dias de falta lançados depois da última aprovação do mês (ainda não contam nas férias). */
   aposAprovacao: number
+  /** Quando o servidor leu as faltas desta tela: a aprovação vale para o que existia até aí. */
+  lidoEm: string
 }) {
   const router = useRouter()
   const [busca, setBusca] = useState('')
@@ -343,6 +345,7 @@ export function FaltasClient({
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           competencia,
+          lido_em: lidoEm,
           itens: paraAprovar.map(l => ({
             candidate_id: l.candidate_id, nome: l.nome, cargo: l.cargo,
             empresa_id: l.empresa_id, empresa_nome: l.empresa,

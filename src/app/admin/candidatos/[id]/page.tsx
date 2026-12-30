@@ -212,7 +212,7 @@ export default async function CandidatePage({
     { data: vacationsData },
     { data: certificatesData },
     { data: absencesData },
-    { data: ciclosFaltasData },
+    { data: ciclosFaltasData, error: erroCiclosFaltas },
     { data: empFilesData },
     { data: recordsData },
     { data: climateAssignData },
@@ -827,6 +827,7 @@ export default async function CandidatePage({
           initialVacations={vacationsData || []}
           initialAbsences={absencesData || []}
           aprovacoesFaltas={mapaDeAprovacoes(ciclosFaltasData)}
+          aprovacoesIndisponiveis={!!erroCiclosFaltas}
         />
       )}
 

@@ -5,9 +5,15 @@ import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/l
 import { somarDias } from '@/lib/aviso-previo'
 import { contratosEncerrados } from '@/lib/contrato-anterior'
 import { diaDoDesligamento } from '@/lib/desligamento'
+import { contarFaltas } from '@/lib/faltas-aprovadas'
 import { FaltasClient, LinhaFalta, EmpresaOpcao } from './faltas-client'
 
 export const dynamic = 'force-dynamic'
+
+/** A hora em que a página leu as faltas: é a que a aprovação grava. */
+function agoraIso(): string {
+  return new Date().toISOString()
+}
 
 /** Último dia do mês (yyyy-mm-dd). */
 function fimDoMes(competencia: string): string {
@@ -30,6 +36,8 @@ export default async function FaltasPage({
   const fim = fimDoMes(competencia)
 
   const supabase = await createSupabaseServiceClient()
+  // Antes das consultas: o que for lançado depois daqui não foi visto nesta tela.
+  const lidoEm = agoraIso()
 
   // Consultas simples e cruzamento em memória (embeds !inner do PostgREST já
   // falharam silenciosamente neste projeto).
@@ -43,7 +51,7 @@ export default async function FaltasPage({
       .eq('is_latest', true),
     supabase.from('companies').select('id, apelido, razao_social'),
     supabase.from('absences')
-      .select('candidate_id, absence_date, days, kind, comment, em_aberto, created_at')
+      .select('id, candidate_id, absence_date, days, kind, comment, em_aberto, created_at')
       .gte('absence_date', competencia).lte('absence_date', fim)
       .order('absence_date'),
     // Afastamento que começou antes e ainda alcança o mês, e férias: nesses
@@ -183,14 +191,24 @@ export default async function FaltasPage({
 
   // Falta lançada depois da aprovação do mês: ainda não conta nas férias nem
   // no relatório. A tela avisa para reaprovar.
-  const aprovadoEm = ciclo?.aprovado_em ? Date.parse(ciclo.aprovado_em as string) : NaN
-  const aposAprovacao = Number.isNaN(aprovadoEm) ? 0 : (faltas ?? [])
-    .filter(f => (f.kind as string) !== 'afastamento' && Date.parse(f.created_at as string) > aprovadoEm)
-    .reduce((s, f) => s + Math.max(1, Number(f.days) || 1), 0)
+  // Mesma conta da ficha (por pessoa, sem repetir data): o número daqui tem
+  // de bater com o "aguardando aprovação" de lá.
+  let aposAprovacao = 0
+  if (ciclo?.aprovado_em) {
+    const aprovacoes = { [competencia.slice(0, 7)]: ciclo.aprovado_em as string }
+    const porPessoa = new Map<string, { id: string; inicio: string; dias: number; criadoEm: string }[]>()
+    for (const f of faltas ?? []) {
+      if ((f.kind as string) === 'afastamento') continue
+      const lista = porPessoa.get(f.candidate_id as string) ?? []
+      lista.push({ id: f.id as string, inicio: f.absence_date as string, dias: Number(f.days) || 1, criadoEm: f.created_at as string })
+      porPessoa.set(f.candidate_id as string, lista)
+    }
+    for (const lista of porPessoa.values()) aposAprovacao += contarFaltas(lista, aprovacoes).pendentes
+  }
 
   return (
     <FaltasClient key={competencia} manualAprovado={manualAprovado} competencia={competencia} linhas={linhas} empresas={empresasOpcoes}
-      aposAprovacao={aposAprovacao}
+      aposAprovacao={aposAprovacao} lidoEm={lidoEm}
       aprovacao={ciclo ? {
         aprovado_por: (ciclo.aprovado_por as string) ?? null,
         aprovado_em: ciclo.aprovado_em as string,

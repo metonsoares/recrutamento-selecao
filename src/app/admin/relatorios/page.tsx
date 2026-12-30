@@ -172,7 +172,7 @@ export default async function RelatoriosPage() {
 
   // Faltas e atestados (abas próprias). Entram também os desligados: o
   // relatório é por período, e o mês de quem saiu ficaria com total menor.
-  const [{ data: faltasData }, { data: atestadosData }, { data: ciclosFaltas }] = idsPonto.length
+  const [{ data: faltasData }, { data: atestadosData }, { data: ciclosFaltas, error: erroCiclosFaltas }] = idsPonto.length
     ? await Promise.all([
         service.from('absences')
           .select('id, candidate_id, absence_date, days, kind, em_aberto, comment, created_at')
@@ -187,7 +187,7 @@ export default async function RelatoriosPage() {
         // Meses com faltas aprovadas em Folha → Faltas registradas: só essas contam.
         service.from('folha_ciclos').select('competencia, aprovado_em').eq('tipo', 'faltas'),
       ])
-    : [{ data: [] as Record<string, unknown>[] }, { data: [] as Record<string, unknown>[] }, { data: [] as Record<string, unknown>[] }]
+    : [{ data: [] as Record<string, unknown>[] }, { data: [] as Record<string, unknown>[] }, { data: [] as Record<string, unknown>[], error: null }]
 
   const faltas: FaltaRegistro[] = (faltasData ?? []).map(f => ({
     id: f.id as string,
@@ -222,7 +222,7 @@ export default async function RelatoriosPage() {
       </div>
 
       {/* Relatórios de RH */}
-      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} desligados={desligados} faltas={faltas} atestados={atestados} aprovacoesFaltas={mapaDeAprovacoes(ciclosFaltas)} />
+      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} desligados={desligados} faltas={faltas} atestados={atestados} aprovacoesFaltas={mapaDeAprovacoes(ciclosFaltas)} aprovacoesIndisponiveis={!!erroCiclosFaltas} />
     </div>
   )
 }

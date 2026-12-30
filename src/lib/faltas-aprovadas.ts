@@ -74,6 +74,9 @@ export interface ContagemDeFaltas {
   /** Dias lançados que ainda esperam a aprovação do mês (fora os já contados). */
   pendentes: number
   porRegistro: Map<string, SituacaoDaFalta>
+  /** As datas por trás dos dois números, para separar por período aquisitivo. */
+  diasAprovados: string[]
+  diasPendentes: string[]
 }
 
 /** Conta as faltas não justificadas de UMA pessoa. */
@@ -83,24 +86,24 @@ export function contarFaltas(faltas: FaltaParaContar[], aprovacoes: AprovacoesFa
   const emOrdem = [...faltas].sort((a, b) =>
     (a.inicio ?? '').localeCompare(b.inicio ?? '') || (a.criadoEm ?? '').localeCompare(b.criadoEm ?? ''))
 
-  const contar = (lista: FaltaParaContar[], aprovada: boolean, vistos: Set<string>): number => {
-    let soma = 0
+  const contar = (lista: FaltaParaContar[], aprovada: boolean, vistos: Set<string>): string[] => {
+    const datas: string[] = []
     for (const f of lista) {
       let novos = 0
       for (const dia of diasDaFalta(f)) {
         if (vistos.has(dia)) continue
         vistos.add(dia)
+        datas.push(dia)
         novos++
       }
       porRegistro.set(f.id, { aprovada, contados: novos })
-      soma += novos
     }
-    return soma
+    return datas
   }
 
   // As aprovadas primeiro: o dia que já conta não volta como pendente.
   const vistos = new Set<string>()
-  const aprovados = contar(emOrdem.filter(f => faltaAprovada(f, aprovacoes)), true, vistos)
-  const pendentes = contar(emOrdem.filter(f => !faltaAprovada(f, aprovacoes)), false, vistos)
-  return { aprovados, pendentes, porRegistro }
+  const diasAprovados = contar(emOrdem.filter(f => faltaAprovada(f, aprovacoes)), true, vistos)
+  const diasPendentes = contar(emOrdem.filter(f => !faltaAprovada(f, aprovacoes)), false, vistos)
+  return { aprovados: diasAprovados.length, pendentes: diasPendentes.length, porRegistro, diasAprovados, diasPendentes }
 }

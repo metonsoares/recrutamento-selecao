@@ -192,6 +192,7 @@ const ROTULO_FERIAS: Record<StatusFerias, { texto: string; classe: string }> = {
 
 export function RelatoriosRh({
   colaboradores, empresas, ferias, advertencias, folhasPonto, desligados, faltas, atestados, aprovacoesFaltas,
+  aprovacoesIndisponiveis = false,
 }: {
   colaboradores: ColaboradorRelatorio[]
   empresas: EmpresaOpcao[]
@@ -203,6 +204,8 @@ export function RelatoriosRh({
   atestados: AtestadoRegistro[]
   /** Meses com faltas aprovadas em Folha → Faltas registradas ('AAAA-MM' → quando). */
   aprovacoesFaltas: AprovacoesFaltas
+  /** A leitura das aprovações falhou: a aba avisa em vez de mostrar tudo como pendente calada. */
+  aprovacoesIndisponiveis?: boolean
 }) {
   const [aba, setAba] = useState<Aba>('salarios')
   const [empresaFiltro, setEmpresaFiltro] = useState('')
@@ -418,20 +421,35 @@ export function RelatoriosRh({
     faltasPorCand.set(f.candidate_id, arr)
   }
 
+  // Falta não justificada: só conta a aprovada em Folha → Faltas registradas,
+  // e cada dia uma vez (a mesma regra do quadro de férias; lá, quem foi
+  // readmitido só soma o contrato atual, aqui o relatório é por período).
+  // A conta é sobre TODAS as faltas da pessoa, antes do filtro de mês: senão
+  // a data repetida na virada do mês contaria uma vez em cada mês filtrado.
+  const injustificadasPorCand = new Map<string, FaltaRegistro[]>()
+  for (const f of faltas) {
+    if (f.tipo !== 'injustificada') continue
+    const arr = injustificadasPorCand.get(f.candidate_id) ?? []
+    arr.push(f)
+    injustificadasPorCand.set(f.candidate_id, arr)
+  }
+
   const faltasLinhas = baseComDesligados
     .map(c => {
       const itens = faltasPorCand.get(c.candidate_id) ?? []
-      // Falta não justificada: só conta a aprovada em Folha → Faltas
-      // registradas, e cada dia uma vez (igual ao quadro de férias da ficha).
-      const contagem = contarFaltas(
-        itens.filter(f => f.tipo === 'injustificada')
+      const situacao = contarFaltas(
+        (injustificadasPorCand.get(c.candidate_id) ?? [])
           .map(f => ({ id: f.id, inicio: f.data, dias: f.dias, criadoEm: f.criado_em })),
-        aprovacoesFaltas)
-      const afastado = itens.filter(f => f.tipo === 'afastamento').reduce((s, f) => s + diasDaFalta(f), 0)
-      return {
-        ...c, itens, situacao: contagem.porRegistro,
-        dias: contagem.aprovados + afastado, pendentes: contagem.pendentes,
+        aprovacoesFaltas).porRegistro
+      let dias = 0
+      let pendentes = 0
+      for (const f of itens) {
+        if (f.tipo === 'afastamento') { dias += diasDaFalta(f); continue }
+        const s = situacao.get(f.id)
+        if (s?.aprovada) dias += s.contados
+        else pendentes += s?.contados ?? 0
       }
+      return { ...c, itens, situacao, dias, pendentes }
     })
     .filter(c => c.itens.length > 0)
     .sort((a, b) => b.dias - a.dias || b.pendentes - a.pendentes
@@ -752,6 +770,11 @@ export function RelatoriosRh({
         )}
         {aba === 'faltas' && (
           <>
+            {aprovacoesIndisponiveis && (
+              <p className="w-full text-[12px] text-red-700">
+                Não foi possível ler as aprovações de faltas: os dias abaixo podem aparecer como a aprovar. Recarregue a página.
+              </p>
+            )}
             <SeletorCompetencias opcoes={mesesComFalta} marcadas={mesesFaltas} aoMudar={setMesesFaltas}
               rotulos={ROTULOS_MESES} />
             <select value={tipoFalta} onChange={e => setTipoFalta(e.target.value as '' | FaltaRegistro['tipo'])}
@@ -1076,16 +1099,16 @@ export function RelatoriosRh({
                                 <span className="text-gray-700 whitespace-nowrap">
                                   {plural(diasDaFalta(f), 'dia', 'dias')}{f.em_aberto ? ' até hoje (em aberto)' : ''}
                                 </span>
-                                {f.tipo === 'injustificada' && !c.situacao.get(f.id)?.aprovada && (
+                                {f.tipo === 'injustificada' && !c.situacao.get(f.id)?.aprovada && (c.situacao.get(f.id)?.contados ?? 0) > 0 && (
                                   <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full border border-amber-300 text-amber-800 bg-white whitespace-nowrap"
                                     title="Ainda não conta: aprove o mês em Folha de pagamento → Faltas registradas">
                                     Aguardando aprovação
                                   </span>
                                 )}
-                                {f.tipo === 'injustificada' && c.situacao.get(f.id)?.aprovada && diasQueContam(c, f) < f.dias && (
+                                {f.tipo === 'injustificada' && (c.situacao.get(f.id)?.contados ?? 0) < f.dias && (
                                   <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full border border-gray-300 text-gray-600 bg-white whitespace-nowrap"
                                     title="A mesma data já está em outro registro e conta uma vez só">
-                                    {plural(f.dias - diasQueContam(c, f), 'dia repetido', 'dias repetidos')}
+                                    {plural(f.dias - (c.situacao.get(f.id)?.contados ?? 0), 'dia repetido', 'dias repetidos')}
                                   </span>
                                 )}
                                 <span className="flex-1 min-w-[160px] text-gray-600 whitespace-pre-wrap">

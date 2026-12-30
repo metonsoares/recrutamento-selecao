@@ -61,6 +61,8 @@ interface Props {
   initialAbsences: Absence[]
   /** Meses com faltas aprovadas em Folha → Faltas registradas ('AAAA-MM' → quando). */
   aprovacoesFaltas?: AprovacoesFaltas
+  /** A leitura das aprovações falhou: o quadro avisa em vez de mostrar saldo a mais calado. */
+  aprovacoesIndisponiveis?: boolean
 }
 
 const SEM_APROVACOES: AprovacoesFaltas = {}
@@ -344,7 +346,7 @@ function PeriodRow({ label, value }: { label: string; value: string | null }) {
 
 export function FeriasTab({
   candidateId, admissionDate, contratoDesde = null, initialVacations, initialAbsences,
-  aprovacoesFaltas = SEM_APROVACOES,
+  aprovacoesFaltas = SEM_APROVACOES, aprovacoesIndisponiveis = false,
 }: Props) {
   const [vacations, setVacations] = useState<Vacation[]>(initialVacations)
   const [absences, setAbsences] = useState<Absence[]>(initialAbsences)
@@ -372,7 +374,53 @@ export function FeriasTab({
     () => absences.filter(a => a.kind === 'afastamento' && (!contratoDesde || a.absence_date >= contratoDesde))
       .reduce((s, a) => s + diasDeAfastamento(a), 0),
     [absences, contratoDesde])
-  const descontoFaltas = descontoPorFaltas(faltasInjustificadas)
+
+  // Por período aquisitivo (CLT art. 130): o desconto é de cada período de 12
+  // meses contado da admissão, não do total da vida do contrato. Seis faltas
+  // num período e seis no seguinte são 6 + 6 dias, e quatro em cada um não
+  // descontam nada.
+  const periodosDeFaltas = useMemo(() => {
+    if (!admissionDate) return null
+    const adm = parse(admissionDate)
+    if (Number.isNaN(adm.getTime())) return null
+    const indice = (dia: string): number => {
+      const d = parse(dia)
+      let k = d.getFullYear() - adm.getFullYear()
+      if (d < addMonths(adm, k * 12)) k--
+      // Falta com data anterior à admissão é erro de lançamento: fica no 1º período.
+      return Math.max(0, k)
+    }
+    const porPeriodo = new Map<number, { aprovadas: number; pendentes: number }>()
+    const somar = (dias: string[], campo: 'aprovadas' | 'pendentes') => {
+      for (const dia of dias) {
+        const k = indice(dia)
+        const atual = porPeriodo.get(k) ?? { aprovadas: 0, pendentes: 0 }
+        atual[campo]++
+        porPeriodo.set(k, atual)
+      }
+    }
+    somar(contagemFaltas.diasAprovados, 'aprovadas')
+    somar(contagemFaltas.diasPendentes, 'pendentes')
+    const hoje = new Date()
+    return [...porPeriodo.entries()].sort((a, b) => a[0] - b[0]).map(([k, n]) => {
+      const fim = addDays(addMonths(adm, (k + 1) * 12), -1)
+      return {
+        k,
+        rotulo: `${formatDate(dataPura(addMonths(adm, k * 12)))} - ${formatDate(dataPura(fim))}`,
+        emAndamento: fim >= hoje,
+        aprovadas: n.aprovadas,
+        pendentes: n.pendentes,
+        desconto: descontoPorFaltas(n.aprovadas),
+        // O que o período descontaria se as pendentes fossem aprovadas.
+        descontoComPendentes: descontoPorFaltas(n.aprovadas + n.pendentes),
+      }
+    })
+  }, [admissionDate, contagemFaltas])
+
+  // Sem data de admissão não há período: vale a tabela sobre o total.
+  const descontoFaltas = periodosDeFaltas
+    ? periodosDeFaltas.reduce((s, p) => s + p.desconto, 0)
+    : descontoPorFaltas(faltasInjustificadas)
   const descontoAfastamento = diasAfastamento > 180 ? 30 : 0
   const totalDesconto = descontoFaltas + descontoAfastamento
 
@@ -584,11 +632,42 @@ export function FeriasTab({
         <div className="space-y-1.5 text-sm">
           <p className="text-gray-600">Total de dias descontados: <strong className="text-gray-900">{totalDesconto} dia{totalDesconto !== 1 ? 's' : ''}</strong></p>
           <p className="text-gray-600">Descontos de ausências injustificadas: <strong className="text-gray-900">{descontoFaltas} dia{descontoFaltas !== 1 ? 's' : ''}</strong> <span className="text-[12px] text-muted-foreground">({faltasInjustificadas} falta{faltasInjustificadas !== 1 ? 's' : ''} aprovada{faltasInjustificadas !== 1 ? 's' : ''}{faltasPendentes > 0 ? ` · ${faltasPendentes} aguardando aprovação` : ''})</span></p>
+          {periodosDeFaltas && periodosDeFaltas.length > 0 && (
+            <div className="rounded-lg border bg-gray-50/70 px-3 py-2.5 my-1 space-y-1.5">
+              <p className="text-[12px] font-semibold text-gray-700">Faltas não justificadas por período aquisitivo</p>
+              {periodosDeFaltas.map(p => (
+                <div key={p.k} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
+                  <span className="text-gray-700 whitespace-nowrap">{p.rotulo}</span>
+                  {p.emAndamento && <span className="text-[11px] text-muted-foreground whitespace-nowrap">(em andamento)</span>}
+                  <span className="text-gray-900 whitespace-nowrap">
+                    <strong>{p.aprovadas}</strong> falta{p.aprovadas !== 1 ? 's' : ''} aprovada{p.aprovadas !== 1 ? 's' : ''}
+                  </span>
+                  <span className="text-gray-600 whitespace-nowrap">
+                    → desconto de <strong className="text-gray-900">{p.desconto} dia{p.desconto !== 1 ? 's' : ''}</strong>
+                  </span>
+                  {p.pendentes > 0 && (
+                    <span className="text-[12px] text-amber-800">
+                      + {p.pendentes} aguardando aprovação
+                      {p.descontoComPendentes !== p.desconto
+                        ? ` (com elas, ${p.descontoComPendentes} dia${p.descontoComPendentes !== 1 ? 's' : ''})`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           <p className="text-gray-600">Descontos de afastamentos: <strong className="text-gray-900">{descontoAfastamento} dias</strong> <span className="text-[12px] text-muted-foreground">({diasAfastamento} dia{diasAfastamento !== 1 ? 's' : ''} afastado)</span></p>
           <p className="text-gray-600 pt-1">Saldo disponível de férias: <strong className="text-emerald-700">{calc.disponivel} dias</strong></p>
           <p className="text-[12px] text-muted-foreground">
-            Só conta a falta aprovada em Folha de pagamento → Faltas registradas. Cada dia conta uma vez.
+            Só conta a falta aprovada em Folha de pagamento → Faltas registradas. Cada dia conta uma vez, e o
+            desconto é calculado por período aquisitivo.
           </p>
+          {aprovacoesIndisponiveis && (
+            <p className="text-[12px] text-red-700">
+              Não foi possível ler as aprovações de faltas: o desconto acima pode estar menor que o real. Recarregue a página.
+            </p>
+          )}
         </div>
 
         {/* Lista de faltas */}
@@ -596,7 +675,7 @@ export function FeriasTab({
           <div className="border-t pt-3 space-y-1.5">
             {absences.map(a => {
               const situacao = a.kind === 'injustificada' ? contagemFaltas.porRegistro.get(a.id) : undefined
-              const repetidos = situacao?.aprovada ? Math.max(0, (a.days || 0) - situacao.contados) : 0
+              const repetidos = situacao ? Math.max(0, (a.days || 0) - situacao.contados) : 0
               return (
               <div key={a.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
                 <span className="text-gray-500 w-24 shrink-0">{formatDate(a.absence_date)}</span>
@@ -608,7 +687,7 @@ export function FeriasTab({
                     ? <>em aberto · {diasDeAfastamento(a)} dia{diasDeAfastamento(a) !== 1 ? 's' : ''} até hoje</>
                     : <>{a.days} dia{a.days !== 1 ? 's' : ''}</>}
                 </span>
-                {situacao && !situacao.aprovada && (
+                {situacao && !situacao.aprovada && situacao.contados > 0 && (
                   <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full border border-amber-300 text-amber-800 bg-white shrink-0 whitespace-nowrap"
                     title="Ainda não conta nas férias: aprove o mês em Folha de pagamento → Faltas registradas">
                     Aguardando aprovação
