@@ -413,11 +413,15 @@ function InserirFaltasModal({
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ absence_date: date, days: Number(days) || 1, kind, confirmar_mes_fechado: confirmado }),
         })
+      // Falha de rede de UM envio não pode derrubar o lote: os outros já
+      // gravaram, e repetir tudo lançaria a falta em dobro para eles.
       const results = await Promise.all(ids.map(async id => {
-        const res = await enviar(id, false)
-        if (res.ok) return { id, ok: true, aviso: '' }
-        const j = await res.json().catch(() => ({}))
-        return { id, ok: false, aviso: res.status === 409 && j.mes_fechado === true ? String(j.aviso ?? '') : '' }
+        try {
+          const res = await enviar(id, false)
+          if (res.ok) return { id, ok: true, aviso: '' }
+          const j = await res.json().catch(() => ({}))
+          return { id, ok: false, aviso: res.status === 409 && j.mes_fechado === true ? String(j.aviso ?? '') : '' }
+        } catch { return { id, ok: false, aviso: '' } }
       }))
       let ok = results.filter(r => r.ok).length
 
@@ -428,7 +432,7 @@ function InserirFaltasModal({
           ? ''
           : ` Isso vale para ${fechados.length} dos ${ids.length} selecionados.`
         if (await perguntarFolhaFechada(fechados[0].aviso + quantos, 'lancar')) {
-          const repetidos = await Promise.all(fechados.map(r => enviar(r.id, true).then(x => x.ok)))
+          const repetidos = await Promise.all(fechados.map(r => enviar(r.id, true).then(x => x.ok).catch(() => false)))
           ok += repetidos.filter(Boolean).length
         } else if (ok === 0) {
           // Desistiu e nada foi lançado: volta para a janela, sem erro.

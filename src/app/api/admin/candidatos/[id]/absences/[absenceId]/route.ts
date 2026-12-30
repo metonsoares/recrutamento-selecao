@@ -16,8 +16,9 @@ export async function DELETE(
     // Falta de mês com folha já aprovada: remover da ficha não tira o desconto
     // da folha fechada. Avisa antes; `?confirmar_mes_fechado=1` segue.
     if (req.nextUrl.searchParams.get('confirmar_mes_fechado') !== '1') {
-      const { data: falta } = await supabase.from('absences')
+      const { data: falta, error: erroFalta } = await supabase.from('absences')
         .select('candidate_id, absence_date').eq('id', absenceId).maybeSingle()
+      if (erroFalta) return NextResponse.json({ error: erroFalta.message }, { status: 500 })
       const fechada = falta
         ? await folhaFechadaPara(supabase, String(falta.candidate_id), String(falta.absence_date))
         : null

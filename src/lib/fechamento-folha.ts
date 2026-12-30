@@ -4,6 +4,7 @@ import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/l
 import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { diasDeFeriasNoPeriodo } from '@/lib/ferias'
 import { LANCAMENTOS } from '@/lib/folha-lancamentos'
+import { diaDoDesligamento } from '@/lib/desligamento'
 
 /**
  * Montagem do fechamento de folha de um mês.
@@ -137,7 +138,7 @@ export async function montarFechamento(competencia: string): Promise<{
       // Desligado também vem: quem saiu dentro do mês (ou depois dele) ainda
       // trabalhou o mês e tem faltas e lançamentos a fechar. Abaixo ele só
       // fica se a saída não for anterior à competência.
-      .select('candidate_id, admission_form, admission_form_history, status, termination_data')
+      .select('candidate_id, admission_form, admission_form_history, status, termination_data, terminated_at, company_docs')
       .in('status', ['contratado', 'em_contrato', 'aprovado', 'desligado'])
       .eq('is_latest', true),
     supabase.from('companies').select('id, apelido, razao_social'),
@@ -294,11 +295,13 @@ export async function montarFechamento(competencia: string): Promise<{
       // Desligado: entra no mês em que saiu (e nos anteriores, se o mês for
       // fechado depois da saída). Antes ficava de fora de tudo, e as faltas de
       // quem saiu no meio do mês nunca chegavam à folha (out/2026: 5 dias de
-      // duas pessoas). Sem data de desligamento não dá para saber o mês: fora.
+      // duas pessoas). O dia da saída é o fim do aviso prévio quando houve
+      // aviso (ver `diaDoDesligamento`). Sem data nenhuma não dá para saber o
+      // mês: fora.
       let desligadoEm: string | null = null
       if (a.status === 'desligado') {
-        const saida = String((a.termination_data as { date?: string } | null)?.date ?? '')
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(saida) || saida < competencia) return null
+        const saida = diaDoDesligamento(a)
+        if (!saida || saida < competencia) return null
         desligadoEm = saida
       }
 
@@ -338,8 +341,11 @@ export async function montarFechamento(competencia: string): Promise<{
         // Desligar troca o status e o vínculo de antes não fica guardado. Para
         // quem já saiu, vale o mesmo sinal que o resto da folha usa: salário
         // abaixo de R$ 100 na ficha é valor/hora, o padrão do intermitente.
+        // Ficha sem salário: decide o contrato intermitente anexado.
         vinculo: (desligadoEm
-          ? paraNumero(salario) > 0 && paraNumero(salario) < 100
+          ? (paraNumero(salario) > 0
+              ? paraNumero(salario) < 100
+              : !!(a.company_docs as Record<string, { files?: unknown[] }> | null)?.contrato_intermitente?.files?.length)
           : vinculoDaCompetencia(a, fim) === 'aprovado') ? ('intermitente' as const) : ('contratado' as const),
         dias_trabalhados: diasPorCand.get(id) ?? 0,
         dias_ferias: diasDeFeriasNoPeriodo(feriasPorCand.get(id) ?? [], competencia, fim),

@@ -38,8 +38,11 @@ export async function folhaFechadaPara(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dataDaFalta)) return null
   const competencia = `${dataDaFalta.slice(0, 7)}-01`
 
-  const { data: ciclos } = await supabase.from('fechamento_ciclos')
+  // Erro de leitura não pode virar "folha aberta": a rota devolve 500 e nada
+  // é gravado sem a conferência.
+  const { data: ciclos, error: erroCiclos } = await supabase.from('fechamento_ciclos')
     .select('id, empresa_id, empresa_nome, aprovado_em').eq('competencia', competencia)
+  if (erroCiclos) throw new Error(erroCiclos.message)
   if (!ciclos || ciclos.length === 0) return null
 
   const comoResposta = (c: (typeof ciclos)[number]): FolhaFechada => ({
@@ -48,17 +51,19 @@ export async function folhaFechadaPara(
     aprovado_em: (c.aprovado_em as string | null) ?? null,
   })
 
-  const { data: item } = await supabase.from('fechamento_itens')
+  const { data: item, error: erroItem } = await supabase.from('fechamento_itens')
     .select('ciclo_id').eq('candidate_id', candidateId)
     .in('ciclo_id', ciclos.map(c => c.id as string)).limit(1).maybeSingle()
+  if (erroItem) throw new Error(erroItem.message)
   if (item) {
     const ciclo = ciclos.find(c => c.id === item.ciclo_id)
     if (ciclo) return comoResposta(ciclo)
   }
 
-  const { data: app } = await supabase.from('applications')
+  const { data: app, error: erroApp } = await supabase.from('applications')
     .select('admission_form, admission_form_history')
     .eq('candidate_id', candidateId).eq('is_latest', true).maybeSingle()
+  if (erroApp) throw new Error(erroApp.message)
   const empresaId = String(fichaDaCompetencia(app ?? {}, fimDoMes(competencia))?.selected_company_id ?? '')
   const daEmpresa = empresaId ? ciclos.find(c => String(c.empresa_id ?? '') === empresaId) : undefined
   return daEmpresa ? comoResposta(daEmpresa) : null
@@ -79,5 +84,5 @@ export function avisoFolhaFechada(f: FolhaFechada, acao: 'lancar' | 'remover'): 
   const cabeca = `A folha de ${rotuloMes(f.competencia)}${empresa} já foi aprovada${quando ? ` em ${quando}` : ''}.`
   return acao === 'lancar'
     ? `${cabeca} A falta fica registrada na ficha, mas não entra na folha fechada.`
-    : `${cabeca} Remover a falta da ficha não altera a folha fechada, que continua com ela.`
+    : `${cabeca} Remover a falta da ficha não altera a folha fechada.`
 }
