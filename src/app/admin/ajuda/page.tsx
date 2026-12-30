@@ -201,6 +201,11 @@ export default function AjudaPage() {
           férias a vencer, documentos, admissões e desligamentos.
         </p>
         <p>
+          As abas <T>Faltas</T> e <T>Atestados</T> juntam o que foi lançado na ficha de cada pessoa
+          (inclusive de quem já saiu): escolha os meses, abra o colaborador para ver cada registro e
+          use <T>Exportar</T> para levar a lista ao Excel.
+        </p>
+        <p>
           O <T>Organograma</T> monta a estrutura a partir do cargo e da empresa de cada ficha — é mais
           um motivo para o cargo sair da lista oficial, e não de texto digitado à mão.
         </p>

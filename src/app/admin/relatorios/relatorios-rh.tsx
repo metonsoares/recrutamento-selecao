@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import {
   Wallet, FileClock, Cake, Search, Download, Palmtree, ShieldAlert,
   ChevronDown, ChevronRight, FileText, FileDown, FolderArchive, Loader2,
-  CalendarDays, ChevronsDownUp, ChevronsUpDown,
+  CalendarDays, ChevronsDownUp, ChevronsUpDown, CalendarX, Stethoscope,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatName, contemBusca } from '@/lib/helpers'
@@ -59,7 +59,48 @@ export interface FolhaPontoRegistro {
   criado_em: string
 }
 
-type Aba = 'salarios' | 'experiencia' | 'aniversarios' | 'ferias' | 'advertencias' | 'ponto'
+/** Uma linha de `absences`: falta não justificada ou afastamento. */
+export interface FaltaRegistro {
+  id: string
+  candidate_id: string
+  data: string | null   // yyyy-mm-dd (no afastamento, o dia em que começou)
+  dias: number
+  tipo: 'injustificada' | 'afastamento'
+  /** Afastamento sem data de retorno: conta do início até hoje. */
+  em_aberto: boolean
+  observacao: string
+}
+
+/** Uma linha de `medical_certificates`: o atestado e o arquivo dele. */
+export interface AtestadoRegistro {
+  id: string
+  candidate_id: string
+  data: string | null   // yyyy-mm-dd
+  observacao: string
+  file_url: string | null
+  file_path: string | null
+  file_name: string | null
+}
+
+type Aba = 'salarios' | 'experiencia' | 'aniversarios' | 'ferias' | 'advertencias' | 'ponto' | 'faltas' | 'atestados'
+
+/** "2026-11-03" → "11/2026": o mês do registro, para o filtro de meses. */
+function mesDe(data: string | null): string {
+  const m = /^(\d{4})-(\d{2})/.exec(data ?? '')
+  return m ? `${m[2]}/${m[1]}` : ''
+}
+
+/** Dias da falta. Afastamento em aberto conta do início até hoje (igual à ficha). */
+function diasDaFalta(f: FaltaRegistro): number {
+  if (!f.em_aberto) return f.dias
+  if (!f.data) return 0
+  return Math.max(1, diasEntre(paraData(f.data), hoje()) + 1)
+}
+
+const ROTULO_FALTA: Record<FaltaRegistro['tipo'], { texto: string; classe: string }> = {
+  injustificada: { texto: 'Falta não justificada', classe: 'bg-amber-100 text-amber-800 border-amber-200' },
+  afastamento:   { texto: 'Afastamento',           classe: 'bg-blue-100 text-blue-700 border-blue-200' },
+}
 
 /**
  * Competência → AAAAMM para ordenar (mais recente primeiro). Período
@@ -147,7 +188,7 @@ const ROTULO_FERIAS: Record<StatusFerias, { texto: string; classe: string }> = {
 // ─── Componente ───────────────────────────────────────────────────────────────
 
 export function RelatoriosRh({
-  colaboradores, empresas, ferias, advertencias, folhasPonto, desligados,
+  colaboradores, empresas, ferias, advertencias, folhasPonto, desligados, faltas, atestados,
 }: {
   colaboradores: ColaboradorRelatorio[]
   empresas: EmpresaOpcao[]
@@ -155,6 +196,8 @@ export function RelatoriosRh({
   advertencias: AdvertenciaRegistro[]
   folhasPonto: FolhaPontoRegistro[]
   desligados: ColaboradorRelatorio[]
+  faltas: FaltaRegistro[]
+  atestados: AtestadoRegistro[]
 }) {
   const [aba, setAba] = useState<Aba>('salarios')
   const [empresaFiltro, setEmpresaFiltro] = useState('')
@@ -171,7 +214,14 @@ export function RelatoriosRh({
   const [abertosPonto, setAbertosPonto] = useState<Set<string>>(new Set())
   /** Competências marcadas no filtro; vazio = todas. */
   const [competenciasMarcadas, setCompetenciasMarcadas] = useState<Set<string>>(new Set())
-  const [situacaoPonto, setSituacaoPonto] = useState<'' | 'ativos' | 'desligados'>('')
+  /** Ativos × desligados: vale para as abas que mostram quem já saiu (ponto, faltas, atestados). */
+  const [situacaoQuadro, setSituacaoQuadro] = useState<'' | 'ativos' | 'desligados'>('')
+  /** Faltas e Atestados: meses marcados (vazio = todos) e linhas abertas, cada aba com os seus. */
+  const [mesesFaltas, setMesesFaltas] = useState<Set<string>>(new Set())
+  const [mesesAtestados, setMesesAtestados] = useState<Set<string>>(new Set())
+  const [abertosFaltas, setAbertosFaltas] = useState<Set<string>>(new Set())
+  const [abertosAtestados, setAbertosAtestados] = useState<Set<string>>(new Set())
+  const [tipoFalta, setTipoFalta] = useState<'' | FaltaRegistro['tipo']>('')
   const [progressoPonto, setProgressoPonto] = useState('')
 
   const nomeEmpresa = empresas.find(e => e.id === empresaFiltro)?.nome
@@ -287,10 +337,10 @@ export function RelatoriosRh({
       || b.criado_em.localeCompare(a.criado_em))
   }
 
-  const basePonto = [...base, ...desligados.filter(passaFiltro)].filter(c =>
-    situacaoPonto === 'ativos' ? !c.desligado : situacaoPonto === 'desligados' ? !!c.desligado : true)
+  const baseComDesligados = [...base, ...desligados.filter(passaFiltro)].filter(c =>
+    situacaoQuadro === 'ativos' ? !c.desligado : situacaoQuadro === 'desligados' ? !!c.desligado : true)
 
-  const pontoLinhas = basePonto
+  const pontoLinhas = baseComDesligados
     .map(c => ({ ...c, folhas: pontoPorCand.get(c.candidate_id) ?? [] }))
     .filter(c => c.folhas.length > 0)
     .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
@@ -348,6 +398,64 @@ export function RelatoriosRh({
     } finally { setZipando(false); setProgressoPonto('') }
   }
 
+  // ── Faltas ──
+  // Quem teve falta ou afastamento no recorte (meses, tipo, situação). A
+  // ordem é por dias: quem mais faltou aparece primeiro.
+  const mesesComFalta = [...new Set(faltas.map(f => mesDe(f.data)))]
+    .sort((a, b) => chaveCompetencia(b) - chaveCompetencia(a))
+
+  const faltasPorCand = new Map<string, FaltaRegistro[]>()
+  for (const f of faltas) {
+    if (mesesFaltas.size > 0 && !mesesFaltas.has(mesDe(f.data))) continue
+    if (tipoFalta && f.tipo !== tipoFalta) continue
+    const arr = faltasPorCand.get(f.candidate_id) ?? []
+    arr.push(f)
+    faltasPorCand.set(f.candidate_id, arr)
+  }
+
+  const faltasLinhas = baseComDesligados
+    .map(c => {
+      const itens = faltasPorCand.get(c.candidate_id) ?? []
+      return { ...c, itens, dias: itens.reduce((s, f) => s + diasDaFalta(f), 0) }
+    })
+    .filter(c => c.itens.length > 0)
+    .sort((a, b) => b.dias - a.dias || b.itens.length - a.itens.length || a.nome.localeCompare(b.nome, 'pt-BR'))
+
+  const totalFaltas = faltasLinhas.reduce((s, c) => s + c.itens.length, 0)
+  const totalDiasFalta = faltasLinhas.reduce((s, c) => s + c.dias, 0)
+  const todasFaltasAbertas = faltasLinhas.length > 0 && faltasLinhas.every(c => abertosFaltas.has(c.candidate_id))
+
+  // ── Atestados ──
+  const mesesComAtestado = [...new Set(atestados.map(a => mesDe(a.data)))]
+    .sort((a, b) => chaveCompetencia(b) - chaveCompetencia(a))
+
+  const atestadosPorCand = new Map<string, AtestadoRegistro[]>()
+  for (const a of atestados) {
+    if (mesesAtestados.size > 0 && !mesesAtestados.has(mesDe(a.data))) continue
+    const arr = atestadosPorCand.get(a.candidate_id) ?? []
+    arr.push(a)
+    atestadosPorCand.set(a.candidate_id, arr)
+  }
+
+  const atestadosLinhas = baseComDesligados
+    .map(c => ({ ...c, itens: atestadosPorCand.get(c.candidate_id) ?? [] }))
+    .filter(c => c.itens.length > 0)
+    .sort((a, b) => b.itens.length - a.itens.length || a.nome.localeCompare(b.nome, 'pt-BR'))
+
+  const totalAtestados = atestadosLinhas.reduce((s, c) => s + c.itens.length, 0)
+  const todosAtestadosAbertos = atestadosLinhas.length > 0 && atestadosLinhas.every(c => abertosAtestados.has(c.candidate_id))
+
+  const alternarEm = (mudar: React.Dispatch<React.SetStateAction<Set<string>>>, id: string) => mudar(s => {
+    const n = new Set(s)
+    if (n.has(id)) n.delete(id); else n.add(id)
+    return n
+  })
+
+  async function abrirAtestado(e: React.MouseEvent, a: AtestadoRegistro) {
+    const erro = await abrirArquivoAssinado(e, { url: a.file_url, path: a.file_path, name: a.file_name })
+    setErroArquivo(erro ?? '')
+  }
+
   const contagemFerias = baseFerias.reduce((acc, c) => {
     const st = situacaoFerias(c.admissao, feriasPorCand.get(c.candidate_id) ?? []).status
     acc[st] = (acc[st] ?? 0) + 1
@@ -381,6 +489,35 @@ export function RelatoriosRh({
   }
 
   async function exportar() {
+    if (aba === 'faltas') {
+      // Uma linha por registro: no Excel dá para somar por mês, tipo ou empresa.
+      const linhas = faltasLinhas.flatMap(c => c.itens.map(f => [
+        formatName(c.nome), c.empresa ?? '—', c.cargo ?? '—', c.desligado ? 'Desligado' : 'Ativo',
+        f.data ? formatarData(f.data) : '—', ROTULO_FALTA[f.tipo].texto, diasDaFalta(f),
+        f.em_aberto ? `Em aberto. ${f.observacao}`.trim() : f.observacao,
+      ]))
+      return baixarArquivo(
+        await gerarXlsx([
+          ['Nome', 'Empresa', 'Cargo', 'Situação', 'Data', 'Tipo', 'Dias', 'Observação'],
+          ...linhas,
+          ['TOTAL', '', '', '', '', '', totalDiasFalta, ''],
+        ], 'Faltas'),
+        `relatorio-faltas${sufixo}.xlsx`,
+      )
+    }
+    if (aba === 'atestados') {
+      const linhas = atestadosLinhas.flatMap(c => c.itens.map(a => [
+        formatName(c.nome), c.empresa ?? '—', c.cargo ?? '—', c.desligado ? 'Desligado' : 'Ativo',
+        c.itens.length, a.data ? formatarData(a.data) : '—', a.observacao, a.file_name ?? '',
+      ]))
+      return baixarArquivo(
+        await gerarXlsx([
+          ['Nome', 'Empresa', 'Cargo', 'Situação', 'Total de atestados', 'Data', 'Observação', 'Arquivo'],
+          ...linhas,
+        ], 'Atestados'),
+        `relatorio-atestados${sufixo}.xlsx`,
+      )
+    }
     if (aba === 'ponto') {
       // Uma linha por folha: no Excel dá para ver quem tem qual competência.
       const linhas = pontoLinhas.flatMap(c => c.folhas.map(f => [
@@ -459,6 +596,12 @@ export function RelatoriosRh({
   const plural = (n: number, singular: string, pluralForma: string) =>
     `${n} ${n === 1 ? singular : pluralForma}`
 
+  /** " · 2 desligados incluídos" — avisa quando a lista traz quem já saiu. */
+  const incluiDesligados = (linhas: { desligado?: boolean }[]) => {
+    const n = linhas.filter(c => c.desligado).length
+    return n > 0 ? ` · ${plural(n, 'desligado', 'desligados')} incluído${n !== 1 ? 's' : ''}` : ''
+  }
+
   /**
    * Quantos aparecem na aba aberta. Nem toda aba lista todo mundo: Advertências
    * só mostra quem levou alguma, Aniversariantes só quem faz no mês, e por aí.
@@ -475,6 +618,10 @@ export function RelatoriosRh({
     advertencias: `${plural(advLinhas.length, 'com advertência', 'com advertência')} (${plural(totalAdvertencias, 'advertência', 'advertências')})`,
     ponto: `${plural(pontoLinhas.length, 'com folha de ponto', 'com folha de ponto')} (${plural(totalFolhasPonto, 'folha', 'folhas')})`
       + (pontoDesligados > 0 ? ` · ${plural(pontoDesligados, 'desligado', 'desligados')} incluído${pontoDesligados !== 1 ? 's' : ''}` : ''),
+    faltas: `${plural(faltasLinhas.length, 'com falta', 'com falta')} (${plural(totalFaltas, 'registro', 'registros')}, ${plural(totalDiasFalta, 'dia', 'dias')})`
+      + incluiDesligados(faltasLinhas),
+    atestados: `${plural(atestadosLinhas.length, 'com atestado', 'com atestado')} (${plural(totalAtestados, 'atestado', 'atestados')})`
+      + incluiDesligados(atestadosLinhas),
   }
 
   const ABAS: { id: Aba; label: string; icone: React.ElementType; qtd: number }[] = [
@@ -484,7 +631,19 @@ export function RelatoriosRh({
     { id: 'ferias', label: 'Férias', icone: Palmtree, qtd: feriasLinhas.length },
     { id: 'advertencias', label: 'Advertências', icone: ShieldAlert, qtd: advLinhas.length },
     { id: 'ponto', label: 'Folhas de ponto', icone: CalendarDays, qtd: pontoLinhas.length },
+    { id: 'faltas', label: 'Faltas', icone: CalendarX, qtd: faltasLinhas.length },
+    { id: 'atestados', label: 'Atestados', icone: Stethoscope, qtd: atestadosLinhas.length },
   ]
+
+  const seletorSituacao = (
+    <select value={situacaoQuadro} onChange={e => setSituacaoQuadro(e.target.value as '' | 'ativos' | 'desligados')}
+      aria-label="Situação"
+      className="h-9 border border-gray-300 rounded-md px-2.5 text-sm bg-white min-w-[150px]">
+      <option value="">Ativos e desligados</option>
+      <option value="ativos">Só ativos</option>
+      <option value="desligados">Só desligados</option>
+    </select>
+  )
 
   return (
     <div className="rounded-2xl border bg-white shadow-sm overflow-hidden">
@@ -549,13 +708,7 @@ export function RelatoriosRh({
           <>
             <SeletorCompetencias opcoes={competenciasPonto} marcadas={competenciasMarcadas}
               aoMudar={setCompetenciasMarcadas} />
-            <select value={situacaoPonto} onChange={e => setSituacaoPonto(e.target.value as '' | 'ativos' | 'desligados')}
-              aria-label="Situação"
-              className="h-9 border border-gray-300 rounded-md px-2.5 text-sm bg-white min-w-[150px]">
-              <option value="">Ativos e desligados</option>
-              <option value="ativos">Só ativos</option>
-              <option value="desligados">Só desligados</option>
-            </select>
+            {seletorSituacao}
             <Button variant="outline" className="gap-1.5 shrink-0"
               onClick={() => setAbertosPonto(todosPontoAbertos ? new Set() : new Set(pontoLinhas.map(c => c.candidate_id)))}>
               {todosPontoAbertos
@@ -571,6 +724,39 @@ export function RelatoriosRh({
               {zipando && progressoPonto
                 ? `Baixando ${progressoPonto}…`
                 : `Baixar ZIP${marcadosPontoVisiveis.length > 0 ? ` (${marcadosPontoVisiveis.length})` : ''}`}
+            </Button>
+          </>
+        )}
+        {aba === 'faltas' && (
+          <>
+            <SeletorCompetencias opcoes={mesesComFalta} marcadas={mesesFaltas} aoMudar={setMesesFaltas}
+              rotulos={ROTULOS_MESES} />
+            <select value={tipoFalta} onChange={e => setTipoFalta(e.target.value as '' | FaltaRegistro['tipo'])}
+              aria-label="Tipo"
+              className="h-9 border border-gray-300 rounded-md px-2.5 text-sm bg-white min-w-[170px]">
+              <option value="">Faltas e afastamentos</option>
+              <option value="injustificada">Só faltas não justificadas</option>
+              <option value="afastamento">Só afastamentos</option>
+            </select>
+            {seletorSituacao}
+            <Button variant="outline" className="gap-1.5 shrink-0"
+              onClick={() => setAbertosFaltas(todasFaltasAbertas ? new Set() : new Set(faltasLinhas.map(c => c.candidate_id)))}>
+              {todasFaltasAbertas
+                ? <><ChevronsDownUp className="w-3.5 h-3.5" />Recolher</>
+                : <><ChevronsUpDown className="w-3.5 h-3.5" />Expandir</>}
+            </Button>
+          </>
+        )}
+        {aba === 'atestados' && (
+          <>
+            <SeletorCompetencias opcoes={mesesComAtestado} marcadas={mesesAtestados} aoMudar={setMesesAtestados}
+              rotulos={ROTULOS_MESES} />
+            {seletorSituacao}
+            <Button variant="outline" className="gap-1.5 shrink-0"
+              onClick={() => setAbertosAtestados(todosAtestadosAbertos ? new Set() : new Set(atestadosLinhas.map(c => c.candidate_id)))}>
+              {todosAtestadosAbertos
+                ? <><ChevronsDownUp className="w-3.5 h-3.5" />Recolher</>
+                : <><ChevronsUpDown className="w-3.5 h-3.5" />Expandir</>}
             </Button>
           </>
         )}
@@ -813,6 +999,170 @@ export function RelatoriosRh({
           </table>
         )}
 
+        {aba === 'faltas' && (
+          <table className="w-full text-sm">
+            <Cabecalho colunas={['Colaborador', 'Empresa', 'Cargo', 'Última ocorrência', 'Registros', 'Dias']} />
+            <tbody className="divide-y">
+              {faltasLinhas.map(c => {
+                const aberto = abertosFaltas.has(c.candidate_id)
+                return (
+                  <Fragment key={c.candidate_id}>
+                    <tr className="hover:bg-gray-50 cursor-pointer" aria-expanded={aberto}
+                      onClick={() => alternarEm(setAbertosFaltas, c.candidate_id)}>
+                      <td className="px-4 py-2.5 font-medium text-gray-900 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          {aberto
+                            ? <ChevronDown className="w-3.5 h-3.5 text-gray-400" />
+                            : <ChevronRight className="w-3.5 h-3.5 text-gray-400" />}
+                          {formatName(c.nome)}
+                        </span>
+                        {c.vinculo === 'intermitente' && <Selo texto="Intermitente" />}
+                        {c.desligado && <Selo texto="Desligado" />}
+                      </td>
+                      <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.empresa ?? '—'}</td>
+                      <td className="px-4 py-2.5 text-gray-600">{c.cargo ?? '—'}</td>
+                      <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">
+                        {c.itens[0]?.data ? formatarData(c.itens[0].data) : '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.itens.length}</td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full border bg-gray-100 text-gray-700 border-gray-200">
+                          <CalendarX className="w-3 h-3" />
+                          {c.dias}
+                        </span>
+                      </td>
+                    </tr>
+                    {aberto && (
+                      <tr className="bg-gray-50/70">
+                        <td colSpan={6} className="px-4 py-3">
+                          <ul className="space-y-2">
+                            {c.itens.map(f => (
+                              <li key={f.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 text-[13px]">
+                                <span className="font-semibold text-gray-900 whitespace-nowrap w-[92px] shrink-0">
+                                  {f.data ? formatarData(f.data) : 'sem data'}
+                                </span>
+                                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${ROTULO_FALTA[f.tipo].classe}`}>
+                                  {ROTULO_FALTA[f.tipo].texto}
+                                </span>
+                                <span className="text-gray-700 whitespace-nowrap">
+                                  {plural(diasDaFalta(f), 'dia', 'dias')}{f.em_aberto ? ' até hoje (em aberto)' : ''}
+                                </span>
+                                <span className="flex-1 min-w-[160px] text-gray-600 whitespace-pre-wrap">
+                                  {f.observacao || <span className="text-gray-400">sem observação</span>}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                )
+              })}
+              {faltasLinhas.length === 0 && (
+                <Vazio colunas={6} texto={mesesFaltas.size > 0 || tipoFalta
+                  ? 'Nenhuma falta com os filtros aplicados.'
+                  : 'Nenhuma falta registrada.'} />
+              )}
+            </tbody>
+            {faltasLinhas.length > 0 && (
+              <tfoot className="bg-gray-50 border-t">
+                <tr>
+                  <td colSpan={4} className="px-4 py-2.5 text-[12px] font-semibold text-gray-600">
+                    {faltasLinhas.length} colaborador{faltasLinhas.length !== 1 ? 'es' : ''} com falta
+                  </td>
+                  <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">{totalFaltas}</td>
+                  <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">{plural(totalDiasFalta, 'dia', 'dias')}</td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        )}
+
+        {aba === 'atestados' && (
+          <table className="w-full text-sm">
+            <Cabecalho colunas={['Colaborador', 'Empresa', 'Cargo', 'Último atestado', 'Atestados']} />
+            <tbody className="divide-y">
+              {atestadosLinhas.map(c => {
+                const aberto = abertosAtestados.has(c.candidate_id)
+                return (
+                  <Fragment key={c.candidate_id}>
+                    <tr className="hover:bg-gray-50 cursor-pointer" aria-expanded={aberto}
+                      onClick={() => alternarEm(setAbertosAtestados, c.candidate_id)}>
+                      <td className="px-4 py-2.5 font-medium text-gray-900 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          {aberto
+                            ? <ChevronDown className="w-3.5 h-3.5 text-gray-400" />
+                            : <ChevronRight className="w-3.5 h-3.5 text-gray-400" />}
+                          {formatName(c.nome)}
+                        </span>
+                        {c.vinculo === 'intermitente' && <Selo texto="Intermitente" />}
+                        {c.desligado && <Selo texto="Desligado" />}
+                      </td>
+                      <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.empresa ?? '—'}</td>
+                      <td className="px-4 py-2.5 text-gray-600">{c.cargo ?? '—'}</td>
+                      <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">
+                        {c.itens[0]?.data ? formatarData(c.itens[0].data) : '—'}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full border bg-gray-100 text-gray-700 border-gray-200">
+                          <Stethoscope className="w-3 h-3" />
+                          {c.itens.length}
+                        </span>
+                      </td>
+                    </tr>
+                    {aberto && (
+                      <tr className="bg-gray-50/70">
+                        <td colSpan={5} className="px-4 py-3">
+                          <ul className="space-y-2">
+                            {c.itens.map(a => (
+                              <li key={a.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 text-[13px]">
+                                <span className="font-semibold text-gray-900 whitespace-nowrap w-[92px] shrink-0">
+                                  {a.data ? formatarData(a.data) : 'sem data'}
+                                </span>
+                                <span className="flex-1 min-w-[200px] text-gray-700 whitespace-pre-wrap">
+                                  {a.observacao || <span className="text-gray-400">sem observação</span>}
+                                </span>
+                                {a.file_path || a.file_url ? (
+                                  <a href={a.file_url ?? undefined} onClick={e => abrirAtestado(e, a)}
+                                    target="_blank" rel="noreferrer" download
+                                    className="inline-flex items-center gap-1.5 text-[12px] font-medium text-emerald-700 hover:underline whitespace-nowrap">
+                                    {a.file_name?.toLowerCase().endsWith('.pdf')
+                                      ? <FileText className="w-3.5 h-3.5 text-red-500" />
+                                      : <FileDown className="w-3.5 h-3.5 text-blue-500" />}
+                                    Baixar atestado
+                                  </a>
+                                ) : (
+                                  <span className="text-[12px] text-gray-400 whitespace-nowrap">sem arquivo</span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                )
+              })}
+              {atestadosLinhas.length === 0 && (
+                <Vazio colunas={5} texto={mesesAtestados.size > 0
+                  ? 'Nenhum atestado nos meses marcados.'
+                  : 'Nenhum atestado registrado.'} />
+              )}
+            </tbody>
+            {atestadosLinhas.length > 0 && (
+              <tfoot className="bg-gray-50 border-t">
+                <tr>
+                  <td colSpan={4} className="px-4 py-2.5 text-[12px] font-semibold text-gray-600">
+                    {atestadosLinhas.length} colaborador{atestadosLinhas.length !== 1 ? 'es' : ''} com atestado
+                  </td>
+                  <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">{totalAtestados}</td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        )}
+
         {aba === 'salarios' && (
           <table className="w-full text-sm">
             <Cabecalho colunas={['Nome', 'Empresa', 'Cargo', 'Tempo de casa', 'Salário']} />
@@ -1015,10 +1365,17 @@ function Selo({ texto }: { texto: string }) {
  * Nenhuma marcada = todas. Painel próprio (não <select multiple>, que no
  * desktop exige Ctrl+clique e ninguém descobre).
  */
-function SeletorCompetencias({ opcoes, marcadas, aoMudar }: {
+interface RotulosSeletor { todas: string; varias: string; vazia: string }
+
+const ROTULOS_COMPETENCIAS: RotulosSeletor = { todas: 'Todas as competências', varias: 'competências', vazia: 'Sem competência' }
+const ROTULOS_MESES: RotulosSeletor = { todas: 'Todos os meses', varias: 'meses', vazia: 'Sem data' }
+
+function SeletorCompetencias({ opcoes, marcadas, aoMudar, rotulos = ROTULOS_COMPETENCIAS }: {
   opcoes: string[]
   marcadas: Set<string>
   aoMudar: (s: Set<string>) => void
+  /** Troca o vocabulário: a mesma caixa filtra competências (ponto) e meses (faltas, atestados). */
+  rotulos?: RotulosSeletor
 }) {
   const [aberto, setAberto] = useState(false)
   const caixa = useRef<HTMLDivElement>(null)
@@ -1039,10 +1396,10 @@ function SeletorCompetencias({ opcoes, marcadas, aoMudar }: {
   }
 
   const rotulo = marcadas.size === 0
-    ? 'Todas as competências'
+    ? rotulos.todas
     : marcadas.size === 1
-      ? ([...marcadas][0] || 'Sem competência')
-      : `${marcadas.size} competências`
+      ? ([...marcadas][0] || rotulos.vazia)
+      : `${marcadas.size} ${rotulos.varias}`
 
   return (
     <div ref={caixa} className="relative">
@@ -1056,10 +1413,10 @@ function SeletorCompetencias({ opcoes, marcadas, aoMudar }: {
       {aberto && (
         <div className="absolute z-30 mt-1 left-0 w-[min(260px,calc(100vw-2rem))] rounded-lg border bg-white shadow-lg">
           <div className="flex items-center justify-between px-3 py-2 border-b text-[12px]">
-            <span className="text-gray-500">{marcadas.size > 0 ? `${marcadas.size} marcada${marcadas.size !== 1 ? 's' : ''}` : 'Nenhuma = todas'}</span>
+            <span className="text-gray-500">{marcadas.size > 0 ? `${marcadas.size} de ${opcoes.length}` : 'Sem marcar = tudo'}</span>
             <span className="flex gap-3">
               <button type="button" className="text-emerald-700 font-medium hover:underline"
-                onClick={() => aoMudar(new Set(opcoes))}>Marcar todas</button>
+                onClick={() => aoMudar(new Set(opcoes))}>Marcar tudo</button>
               <button type="button" className="text-gray-500 hover:underline"
                 onClick={() => aoMudar(new Set())}>Limpar</button>
             </span>
@@ -1070,7 +1427,7 @@ function SeletorCompetencias({ opcoes, marcadas, aoMudar }: {
                 <label className="flex items-center gap-2 px-3 py-2 sm:py-1.5 text-sm cursor-pointer hover:bg-gray-50">
                   <input type="checkbox" checked={marcadas.has(r)} onChange={() => alternar(r)}
                     className="accent-primary w-4 h-4" />
-                  {r || 'Sem competência'}
+                  {r || rotulos.vazia}
                 </label>
               </li>
             ))}
