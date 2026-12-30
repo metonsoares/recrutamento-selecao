@@ -12,6 +12,7 @@ import { formatName, contemBusca } from '@/lib/helpers'
 import { gerarXlsx, baixarArquivo } from '@/lib/xlsx'
 import { gerarPdfTabela } from '@/lib/pdf'
 import { mesVizinho, rotuloMes } from '@/lib/competencia'
+import { comAvisoDeFolhaFechada, perguntarFolhaFechada } from '@/lib/falta-mes-fechado'
 
 export interface LinhaFalta {
   candidate_id: string
@@ -304,16 +305,26 @@ export function FaltasClient({
     const { linha, datas } = registrando
     try {
       // Dias seguidos viram um lançamento só (05/11 a 14/11 = 10 dias).
+      // Folha do mês já aprovada: pergunta uma vez e vale para os blocos seguintes.
+      let confirmado = false
       for (const bloco of blocosSeguidos(datas)) {
-        const res = await fetch(`/api/admin/candidatos/${linha.candidate_id}/absences`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            absence_date: bloco[0], days: bloco.length, kind: 'injustificada',
-            comment: 'Registrada a partir do RHiD (Faltas registradas).',
+        const r = await comAvisoDeFolhaFechada(
+          segunda => fetch(`/api/admin/candidatos/${linha.candidate_id}/absences`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              absence_date: bloco[0], days: bloco.length, kind: 'injustificada',
+              comment: 'Registrada a partir do RHiD (Faltas registradas).',
+              confirmar_mes_fechado: confirmado || segunda,
+            }),
           }),
-        })
-        const d = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(d.error || 'Erro ao registrar a falta.')
+          async aviso => {
+            confirmado = await perguntarFolhaFechada(aviso, 'lancar')
+            return confirmado
+          },
+        )
+        // Desistiu no aviso (só acontece no primeiro bloco): nada foi gravado.
+        if (r.cancelado) return
+        if (!r.ok) throw new Error(String(r.json.error ?? 'Erro ao registrar a falta.'))
       }
       setOk(`${datas.length} falta(s) de ${formatName(linha.nome)} registrada(s) na ficha.`)
       setRegistrando(null)

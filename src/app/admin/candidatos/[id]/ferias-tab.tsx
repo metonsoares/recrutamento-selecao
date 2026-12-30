@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { impedimentoParaIniciarFerias, proximoInicioValido } from '@/lib/feriados'
 import { DATA_MINIMA, limiteDeDataFutura, formatDate, dataPura } from '@/lib/helpers'
 import { abrirArquivoAssinado } from '@/lib/abrir-arquivo'
+import { comAvisoDeFolhaFechada, perguntarFolhaFechada } from '@/lib/falta-mes-fechado'
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -453,20 +454,34 @@ export function FeriasTab({ candidateId, admissionDate, contratoDesde = null, in
   }
 
   async function handleAddFalta(f: { absence_date: string; days: number; kind: string; comment: string }) {
-    const res = await fetch(`/api/admin/candidatos/${candidateId}/absences`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(f),
-    })
-    const json = await res.json()
-    if (!res.ok) throw new Error(json.error)
-    setAbsences(prev => [json.absence, ...prev].sort((a, b) => b.absence_date.localeCompare(a.absence_date)))
+    const r = await comAvisoDeFolhaFechada(
+      confirmado => fetch(`/api/admin/candidatos/${candidateId}/absences`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...f, confirmar_mes_fechado: confirmado }),
+      }),
+      aviso => perguntarFolhaFechada(aviso, 'lancar'),
+    )
+    // Desistiu depois de ler o aviso: a janela fica aberta para corrigir a data.
+    if (r.cancelado) return
+    if (!r.ok) throw new Error(String(r.json.error ?? 'Erro ao salvar.'))
+    const nova = r.json.absence as Absence
+    setAbsences(prev => [nova, ...prev].sort((a, b) => b.absence_date.localeCompare(a.absence_date)))
     setFaltaModal(false)
     showToast('ok', 'Falta registrada.')
   }
 
   async function handleDeleteFalta(id: string) {
     if (!(await confirmarExclusao('Remover esta falta?'))) return
-    const res = await fetch(`/api/admin/candidatos/${candidateId}/absences/${id}`, { method: 'DELETE' })
-    if (res.ok) { setAbsences(prev => prev.filter(a => a.id !== id)); showToast('ok', 'Falta removida.') }
+    const r = await comAvisoDeFolhaFechada(
+      confirmado => fetch(
+        `/api/admin/candidatos/${candidateId}/absences/${id}${confirmado ? '?confirmar_mes_fechado=1' : ''}`,
+        { method: 'DELETE' },
+      ),
+      aviso => perguntarFolhaFechada(aviso, 'remover'),
+    )
+    if (r.cancelado) return
+    if (r.ok) { setAbsences(prev => prev.filter(a => a.id !== id)); showToast('ok', 'Falta removida.') }
+    else showToast('err', String(r.json.error ?? 'Erro ao remover a falta.'))
   }
 
   return (
