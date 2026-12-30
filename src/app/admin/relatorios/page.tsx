@@ -3,7 +3,10 @@ import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { dataPura } from '@/lib/helpers'
 import { nascimentosPorApp } from '@/lib/nascimento'
-import { RelatoriosRh, ColaboradorRelatorio, EmpresaOpcao, FeriasRegistro, AdvertenciaRegistro, FolhaPontoRegistro } from './relatorios-rh'
+import {
+  RelatoriosRh, ColaboradorRelatorio, EmpresaOpcao, FeriasRegistro, AdvertenciaRegistro,
+  FolhaPontoRegistro, FaltaRegistro, AtestadoRegistro,
+} from './relatorios-rh'
 
 export default async function RelatoriosPage() {
   await requirePermission('relatorios.ver')
@@ -166,6 +169,43 @@ export default async function RelatoriosPage() {
     criado_em: f.created_at as string,
   }))
 
+  // Faltas e atestados (abas próprias). Entram também os desligados: o
+  // relatório é por período, e o mês de quem saiu ficaria com total menor.
+  const [{ data: faltasData }, { data: atestadosData }] = idsPonto.length
+    ? await Promise.all([
+        service.from('absences')
+          .select('id, candidate_id, absence_date, days, kind, em_aberto, comment')
+          .in('candidate_id', idsPonto)
+          .order('absence_date', { ascending: false })
+          .range(0, 9999),
+        service.from('medical_certificates')
+          .select('id, candidate_id, certificate_date, comment, file_url, file_path, file_name')
+          .in('candidate_id', idsPonto)
+          .order('certificate_date', { ascending: false })
+          .range(0, 9999),
+      ])
+    : [{ data: [] as Record<string, unknown>[] }, { data: [] as Record<string, unknown>[] }]
+
+  const faltas: FaltaRegistro[] = (faltasData ?? []).map(f => ({
+    id: f.id as string,
+    candidate_id: f.candidate_id as string,
+    data: (f.absence_date as string) ?? null,
+    dias: Number(f.days) || 0,
+    tipo: (f.kind as string) === 'afastamento' ? 'afastamento' : 'injustificada',
+    em_aberto: f.em_aberto === true,
+    observacao: ((f.comment as string) ?? '').trim(),
+  }))
+
+  const atestados: AtestadoRegistro[] = (atestadosData ?? []).map(a => ({
+    id: a.id as string,
+    candidate_id: a.candidate_id as string,
+    data: (a.certificate_date as string) ?? null,
+    observacao: ((a.comment as string) ?? '').trim(),
+    file_url: (a.file_url as string) ?? null,
+    file_path: (a.file_path as string) ?? null,
+    file_name: (a.file_name as string) ?? null,
+  }))
+
   const empresasOpcoes: EmpresaOpcao[] = Array.from(
     new Map([...colaboradores, ...desligados].filter(c => c.empresa_id).map(c => [c.empresa_id as string, c.empresa ?? '—'])).entries(),
   ).map(([id, nome]) => ({ id, nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
@@ -174,11 +214,11 @@ export default async function RelatoriosPage() {
     <div className="p-4 sm:p-6 space-y-6 max-w-full overflow-x-hidden">
       <div>
         <h1 className="text-xl sm:text-2xl font-bold">Relatórios</h1>
-        <p className="text-muted-foreground text-sm mt-1">Quadro de pessoal: salários, contratos, aniversários, férias, advertências e folhas de ponto</p>
+        <p className="text-muted-foreground text-sm mt-1">Quadro de pessoal: salários, contratos, aniversários, férias, advertências, folhas de ponto, faltas e atestados</p>
       </div>
 
       {/* Relatórios de RH */}
-      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} desligados={desligados} />
+      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} desligados={desligados} faltas={faltas} atestados={atestados} />
     </div>
   )
 }
