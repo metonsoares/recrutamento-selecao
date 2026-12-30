@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { conferirData } from '@/lib/helpers'
 import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { requirePermissionApi } from '@/lib/auth-guard'
+import { avisoFolhaFechada, folhaFechadaPara } from '@/lib/folha-fechada'
 
 export async function GET(
   _req: NextRequest,
@@ -33,11 +34,22 @@ export async function POST(
     const denied = await requirePermissionApi('ficha.ferias')
     if (denied) return denied
     const { id } = await params
-    const { absence_date, days, kind, comment, em_aberto } = await req.json()
+    const { absence_date, days, kind, comment, em_aberto, confirmar_mes_fechado } = await req.json()
     if (!absence_date) return NextResponse.json({ error: 'Data é obrigatória.' }, { status: 400 })
     const problemaData = conferirData(absence_date, 'A data da falta')
     if (problemaData) return NextResponse.json({ error: problemaData }, { status: 400 })
     const supabase = await createSupabaseServiceClient()
+
+    // Mês com folha já aprovada: a falta não entra na folha fechada. A rota
+    // avisa e só grava quando a tela devolve a confirmação de quem lança.
+    if (confirmar_mes_fechado !== true) {
+      const fechada = await folhaFechadaPara(supabase, id, String(absence_date))
+      if (fechada) {
+        const aviso = avisoFolhaFechada(fechada, 'lancar')
+        return NextResponse.json({ error: aviso, aviso, mes_fechado: true }, { status: 409 })
+      }
+    }
+
     const { data, error } = await supabase
       .from('absences')
       .insert({

@@ -4,6 +4,7 @@ import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/l
 import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { diasDeFeriasNoPeriodo } from '@/lib/ferias'
 import { LANCAMENTOS } from '@/lib/folha-lancamentos'
+import { diaDoDesligamento } from '@/lib/desligamento'
 
 /**
  * Montagem do fechamento de folha de um mês.
@@ -23,6 +24,8 @@ export interface LinhaFechamento {
   afastado_desde?: string | null
   /** Dias de afastamento dentro da competência (separados das faltas). */
   afastamento_dias: number
+  /** Data do desligamento, quando a pessoa já saiu mas ainda pertence a este mês. */
+  desligado_em?: string | null
   empresa_id: string | null
   empresa: string | null
   vinculo: 'contratado' | 'intermitente'
@@ -132,8 +135,11 @@ export async function montarFechamento(competencia: string): Promise<{
     { data: faltas }, { data: comentarios }, { data: feriasMes }, { data: afastamentos },
   ] = await Promise.all([
     supabase.from('applications')
-      .select('candidate_id, admission_form, admission_form_history, status')
-      .in('status', ['contratado', 'em_contrato', 'aprovado'])
+      // Desligado também vem: quem saiu dentro do mês (ou depois dele) ainda
+      // trabalhou o mês e tem faltas e lançamentos a fechar. Abaixo ele só
+      // fica se a saída não for anterior à competência.
+      .select('candidate_id, admission_form, admission_form_history, status, termination_data, terminated_at, company_docs')
+      .in('status', ['contratado', 'em_contrato', 'aprovado', 'desligado'])
       .eq('is_latest', true),
     supabase.from('companies').select('id, apelido, razao_social'),
     supabase.from('vt_ciclos').select('id').eq('competencia', competencia).maybeSingle(),
@@ -286,6 +292,19 @@ export async function montarFechamento(competencia: string): Promise<{
       const af = fichaDaCompetencia(a, fim)
       if (foraDaCompetencia(a, fim)) return null
 
+      // Desligado: entra no mês em que saiu (e nos anteriores, se o mês for
+      // fechado depois da saída). Antes ficava de fora de tudo, e as faltas de
+      // quem saiu no meio do mês nunca chegavam à folha (out/2026: 5 dias de
+      // duas pessoas). O dia da saída é o fim do aviso prévio quando houve
+      // aviso (ver `diaDoDesligamento`). Sem data nenhuma não dá para saber o
+      // mês: fora.
+      let desligadoEm: string | null = null
+      if (a.status === 'desligado') {
+        const saida = diaDoDesligamento(a)
+        if (!saida || saida < competencia) return null
+        desligadoEm = saida
+      }
+
       // Estagiário fica de fora da folha inteira — inclusive do que é aprovado.
       if (ehEstagiario(String(af?.function_title ?? ''))) return null
 
@@ -319,7 +338,15 @@ export async function montarFechamento(competencia: string): Promise<{
         cargo: String(af?.function_title ?? '').trim() || null,
         empresa_id: empresaId || null,
         empresa: empresaPorId.get(empresaId) ?? null,
-        vinculo: vinculoDaCompetencia(a, fim) === 'aprovado' ? ('intermitente' as const) : ('contratado' as const),
+        // Desligar troca o status e o vínculo de antes não fica guardado. Para
+        // quem já saiu, vale o mesmo sinal que o resto da folha usa: salário
+        // abaixo de R$ 100 na ficha é valor/hora, o padrão do intermitente.
+        // Ficha sem salário: decide o contrato intermitente anexado.
+        vinculo: (desligadoEm
+          ? (paraNumero(salario) > 0
+              ? paraNumero(salario) < 100
+              : !!(a.company_docs as Record<string, { files?: unknown[] }> | null)?.contrato_intermitente?.files?.length)
+          : vinculoDaCompetencia(a, fim) === 'aprovado') ? ('intermitente' as const) : ('contratado' as const),
         dias_trabalhados: diasPorCand.get(id) ?? 0,
         dias_ferias: diasDeFeriasNoPeriodo(feriasPorCand.get(id) ?? [], competencia, fim),
         faltas: faltasPorCand.get(id) ?? 0,
@@ -332,10 +359,14 @@ export async function montarFechamento(competencia: string): Promise<{
         salario,
         afastado_desde: afastadoDesde.get(id) ?? null,
         afastamento_dias: afastamentoDiasPorCand.get(id) ?? 0,
+        desligado_em: desligadoEm,
         // Comentário digitado manda; sem ele, a folha já sai dizendo desde
-        // quando a pessoa está afastada.
+        // quando a pessoa está afastada e quando saiu.
         comentario: comentarioPorCand.get(id)
-          ?? (afastadoDesde.has(id) ? `Afastado desde ${dataBr(afastadoDesde.get(id)!)}` : ''),
+          ?? [
+            afastadoDesde.has(id) ? `Afastado desde ${dataBr(afastadoDesde.get(id)!)}` : '',
+            desligadoEm ? `Desligado em ${dataBr(desligadoEm)}` : '',
+          ].filter(Boolean).join(' · '),
         ...lanc,
       }
     })

@@ -549,6 +549,12 @@ export function FechamentoClient({
                         Afastado
                       </span>
                     )}
+                    {l.desligado_em && (
+                      <span className="ml-1.5 text-[9px] font-bold uppercase rounded-full px-1.5 py-0.5 bg-gray-200 text-gray-700 align-middle"
+                        title={`Desligado em ${formatDate(l.desligado_em)}`}>
+                        Desligado
+                      </span>
+                    )}
                     {l.vinculo === 'intermitente' && (
                       <span className="ml-1.5 text-[9px] font-bold uppercase rounded-full px-1.5 py-0.5 bg-sky-100 text-sky-700 align-middle">
                         Interm.

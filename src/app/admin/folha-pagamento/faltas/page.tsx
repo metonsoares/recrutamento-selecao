@@ -4,6 +4,7 @@ import { mesPadraoFolha } from '@/lib/competencia'
 import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/lib/ficha-competencia'
 import { somarDias } from '@/lib/aviso-previo'
 import { contratosEncerrados } from '@/lib/contrato-anterior'
+import { diaDoDesligamento } from '@/lib/desligamento'
 import { FaltasClient, LinhaFalta, EmpresaOpcao } from './faltas-client'
 
 export const dynamic = 'force-dynamic'
@@ -37,7 +38,7 @@ export default async function FaltasPage({
       // Desligado também entra: a falta dele continua existindo no mês em que
       // ainda trabalhava, e sumir da tela ao desligar escondia o lançamento de
       // meses fechados. Abaixo ele só fica na lista se tiver falta no mês.
-      .select('candidate_id, admission_form, admission_form_history, status, termination_data')
+      .select('candidate_id, admission_form, admission_form_history, status, termination_data, terminated_at')
       .in('status', ['contratado', 'em_contrato', 'aprovado', 'desligado'])
       .eq('is_latest', true),
     supabase.from('companies').select('id, apelido, razao_social'),
@@ -130,8 +131,9 @@ export default async function FaltasPage({
       // Depois da saída o RHiD pode acusar falta: não é divergência.
       let posSaida: string[] = []
       if (a.status === 'desligado') {
-        const saida = String((a.termination_data as { date?: string } | null)?.date ?? '')
-        const aindaNoMes = /^\d{4}-\d{2}-\d{2}$/.test(saida) && saida >= competencia
+        // Último dia trabalhado: no aviso prévio é o fim do aviso, não o início.
+        const saida = diaDoDesligamento(a) ?? ''
+        const aindaNoMes = saida !== '' && saida >= competencia
         if (!reg && !aindaNoMes) return null
         if (aindaNoMes && saida < fim) posSaida = diasEntre(somarDias(saida, 1), fim)
       }
