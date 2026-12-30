@@ -11,6 +11,7 @@ import { impedimentoParaIniciarFerias, proximoInicioValido } from '@/lib/feriado
 import { DATA_MINIMA, limiteDeDataFutura, formatDate, dataPura } from '@/lib/helpers'
 import { abrirArquivoAssinado } from '@/lib/abrir-arquivo'
 import { comAvisoDeFolhaFechada, perguntarFolhaFechada } from '@/lib/falta-mes-fechado'
+import { contarFaltas, type AprovacoesFaltas } from '@/lib/faltas-aprovadas'
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -58,7 +59,11 @@ interface Props {
   contratoDesde?: string | null
   initialVacations: Vacation[]
   initialAbsences: Absence[]
+  /** Meses com faltas aprovadas em Folha → Faltas registradas ('AAAA-MM' → quando). */
+  aprovacoesFaltas?: AprovacoesFaltas
 }
+
+const SEM_APROVACOES: AprovacoesFaltas = {}
 
 // ─── Tabela CLT Art. 130 — desconto de férias por faltas injustificadas ──────
 // faltas → dias de direito a férias
@@ -337,7 +342,10 @@ function PeriodRow({ label, value }: { label: string; value: string | null }) {
 
 // ─── Componente principal ─────────────────────────────────────────────────────
 
-export function FeriasTab({ candidateId, admissionDate, contratoDesde = null, initialVacations, initialAbsences }: Props) {
+export function FeriasTab({
+  candidateId, admissionDate, contratoDesde = null, initialVacations, initialAbsences,
+  aprovacoesFaltas = SEM_APROVACOES,
+}: Props) {
   const [vacations, setVacations] = useState<Vacation[]>(initialVacations)
   const [absences, setAbsences] = useState<Absence[]>(initialAbsences)
   const [drawer, setDrawer] = useState<'solicitar' | 'historico' | 'editar' | null>(null)
@@ -350,10 +358,16 @@ export function FeriasTab({ candidateId, admissionDate, contratoDesde = null, in
   function showToast(type: 'ok' | 'err', msg: string) { setToast({ type, msg }); setTimeout(() => setToast(null), 4000) }
 
   // ── Descontos por faltas (CLT Art. 130) ───────────────────────────────────
-  const faltasInjustificadas = useMemo(
-    () => absences.filter(a => a.kind === 'injustificada' && (!contratoDesde || a.absence_date >= contratoDesde))
-      .reduce((s, a) => s + (a.days || 0), 0),
-    [absences, contratoDesde])
+  // Só conta a falta aprovada em Folha de pagamento → Faltas registradas, e
+  // cada dia uma vez (a mesma data em dois registros não dobra o desconto).
+  const contagemFaltas = useMemo(
+    () => contarFaltas(
+      absences.filter(a => a.kind === 'injustificada' && (!contratoDesde || a.absence_date >= contratoDesde))
+        .map(a => ({ id: a.id, inicio: a.absence_date, dias: a.days || 0, criadoEm: a.created_at })),
+      aprovacoesFaltas),
+    [absences, contratoDesde, aprovacoesFaltas])
+  const faltasInjustificadas = contagemFaltas.aprovados
+  const faltasPendentes = contagemFaltas.pendentes
   const diasAfastamento = useMemo(
     () => absences.filter(a => a.kind === 'afastamento' && (!contratoDesde || a.absence_date >= contratoDesde))
       .reduce((s, a) => s + diasDeAfastamento(a), 0),
@@ -569,16 +583,22 @@ export function FeriasTab({ candidateId, admissionDate, contratoDesde = null, in
 
         <div className="space-y-1.5 text-sm">
           <p className="text-gray-600">Total de dias descontados: <strong className="text-gray-900">{totalDesconto} dia{totalDesconto !== 1 ? 's' : ''}</strong></p>
-          <p className="text-gray-600">Descontos de ausências injustificadas: <strong className="text-gray-900">{descontoFaltas} dia{descontoFaltas !== 1 ? 's' : ''}</strong> <span className="text-[12px] text-muted-foreground">({faltasInjustificadas} falta{faltasInjustificadas !== 1 ? 's' : ''})</span></p>
+          <p className="text-gray-600">Descontos de ausências injustificadas: <strong className="text-gray-900">{descontoFaltas} dia{descontoFaltas !== 1 ? 's' : ''}</strong> <span className="text-[12px] text-muted-foreground">({faltasInjustificadas} falta{faltasInjustificadas !== 1 ? 's' : ''} aprovada{faltasInjustificadas !== 1 ? 's' : ''}{faltasPendentes > 0 ? ` · ${faltasPendentes} aguardando aprovação` : ''})</span></p>
           <p className="text-gray-600">Descontos de afastamentos: <strong className="text-gray-900">{descontoAfastamento} dias</strong> <span className="text-[12px] text-muted-foreground">({diasAfastamento} dia{diasAfastamento !== 1 ? 's' : ''} afastado)</span></p>
           <p className="text-gray-600 pt-1">Saldo disponível de férias: <strong className="text-emerald-700">{calc.disponivel} dias</strong></p>
+          <p className="text-[12px] text-muted-foreground">
+            Só conta a falta aprovada em Folha de pagamento → Faltas registradas. Cada dia conta uma vez.
+          </p>
         </div>
 
         {/* Lista de faltas */}
         {absences.length > 0 && (
           <div className="border-t pt-3 space-y-1.5">
-            {absences.map(a => (
-              <div key={a.id} className="flex items-center gap-2 text-[13px]">
+            {absences.map(a => {
+              const situacao = a.kind === 'injustificada' ? contagemFaltas.porRegistro.get(a.id) : undefined
+              const repetidos = situacao?.aprovada ? Math.max(0, (a.days || 0) - situacao.contados) : 0
+              return (
+              <div key={a.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
                 <span className="text-gray-500 w-24 shrink-0">{formatDate(a.absence_date)}</span>
                 <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0 ${a.kind === 'afastamento' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>
                   {a.kind === 'afastamento' ? 'Afastamento' : 'Falta injust.'}
@@ -588,10 +608,23 @@ export function FeriasTab({ candidateId, admissionDate, contratoDesde = null, in
                     ? <>em aberto · {diasDeAfastamento(a)} dia{diasDeAfastamento(a) !== 1 ? 's' : ''} até hoje</>
                     : <>{a.days} dia{a.days !== 1 ? 's' : ''}</>}
                 </span>
-                {a.comment && <span className="text-muted-foreground truncate flex-1">— {a.comment}</span>}
+                {situacao && !situacao.aprovada && (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full border border-amber-300 text-amber-800 bg-white shrink-0 whitespace-nowrap"
+                    title="Ainda não conta nas férias: aprove o mês em Folha de pagamento → Faltas registradas">
+                    Aguardando aprovação
+                  </span>
+                )}
+                {repetidos > 0 && (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full border border-gray-300 text-gray-600 bg-white shrink-0 whitespace-nowrap"
+                    title="A mesma data já está em outro registro e conta uma vez só">
+                    {repetidos} dia{repetidos !== 1 ? 's' : ''} repetido{repetidos !== 1 ? 's' : ''}
+                  </span>
+                )}
+                {a.comment && <span className="text-muted-foreground truncate flex-1 min-w-[8rem]">— {a.comment}</span>}
                 <button onClick={() => handleDeleteFalta(a.id)} className="ml-auto text-gray-300 hover:text-red-500 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
 

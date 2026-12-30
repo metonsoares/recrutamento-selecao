@@ -206,6 +206,11 @@ export default function AjudaPage() {
           use <T>Exportar</T> para levar a lista ao Excel.
         </p>
         <p>
+          Falta não justificada só conta depois de aprovada em <T>Folha de pagamento</T> → <T>Faltas registradas</T>,
+          no relatório e no quadro de férias da ficha. A que ainda espera aparece como <T>a aprovar</T>, e a mesma
+          data lançada duas vezes conta uma vez.
+        </p>
+        <p>
           O <T>Organograma</T> monta a estrutura a partir do cargo e da empresa de cada ficha — é mais
           um motivo para o cargo sair da lista oficial, e não de texto digitado à mão.
         </p>

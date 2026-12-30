@@ -141,7 +141,7 @@ async function lerFaltasRhid(competencia: string, linhas: LinhaFalta[]): Promise
 }
 
 export function FaltasClient({
-  competencia, linhas, empresas, aprovacao, manualAprovado,
+  competencia, linhas, empresas, aprovacao, manualAprovado, aposAprovacao,
 }: {
   competencia: string
   linhas: LinhaFalta[]
@@ -149,6 +149,8 @@ export function FaltasClient({
   aprovacao: Aprovacao | null
   /** candidate_id → faltas informadas à mão na última aprovação do mês. */
   manualAprovado: Record<string, number>
+  /** Dias de falta lançados depois da última aprovação do mês (ainda não contam nas férias). */
+  aposAprovacao: number
 }) {
   const router = useRouter()
   const [busca, setBusca] = useState('')
@@ -437,6 +439,25 @@ export function FaltasClient({
           </p>
         </div>
       )}
+      {aprovacao && aposAprovacao > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+          <p className="text-[13px] text-amber-900 flex-1">
+            <strong>{aposAprovacao} dia{aposAprovacao !== 1 ? 's' : ''} de falta</strong> {aposAprovacao !== 1 ? 'foram lançados' : 'foi lançado'} depois
+            desta aprovação e ainda não {aposAprovacao !== 1 ? 'contam' : 'conta'} nas férias nem no relatório de Faltas.
+            Reaprove o mês para incluir.
+          </p>
+        </div>
+      )}
+      {!aprovacao && comFalta.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+          <p className="text-[13px] text-amber-900 flex-1">
+            Mês ainda <strong>não aprovado</strong>: as faltas dele só contam no quadro de férias da ficha e no
+            relatório de Faltas depois da aprovação.
+          </p>
+        </div>
+      )}
       {ok && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[13px] text-emerald-900 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />{ok}
@@ -678,6 +699,9 @@ export function FaltasClient({
                   ({pendentesManual.map(l => formatName(l.nome).split(' ')[0]).join(', ')}).
                 </p>
               )}
+              <p className="text-[12px] text-gray-500">
+                As faltas aprovadas passam a contar no quadro de férias da ficha e no relatório de Faltas.
+              </p>
               <p className="text-[12px] text-gray-500">
                 Vale para o mês inteiro (todas as empresas). Fica registrado com seu usuário e a data.
                 {aprovacao ? ' Reaprovar substitui a aprovação anterior.' : ''}

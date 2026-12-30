@@ -3,6 +3,7 @@ import { createSupabaseServiceClient } from '@/lib/supabase-server'
 import { agruparAumentos, salarioVigente } from '@/lib/salario-vigente'
 import { dataPura } from '@/lib/helpers'
 import { nascimentosPorApp } from '@/lib/nascimento'
+import { mapaDeAprovacoes } from '@/lib/faltas-aprovadas'
 import {
   RelatoriosRh, ColaboradorRelatorio, EmpresaOpcao, FeriasRegistro, AdvertenciaRegistro,
   FolhaPontoRegistro, FaltaRegistro, AtestadoRegistro,
@@ -171,10 +172,10 @@ export default async function RelatoriosPage() {
 
   // Faltas e atestados (abas próprias). Entram também os desligados: o
   // relatório é por período, e o mês de quem saiu ficaria com total menor.
-  const [{ data: faltasData }, { data: atestadosData }] = idsPonto.length
+  const [{ data: faltasData }, { data: atestadosData }, { data: ciclosFaltas }] = idsPonto.length
     ? await Promise.all([
         service.from('absences')
-          .select('id, candidate_id, absence_date, days, kind, em_aberto, comment')
+          .select('id, candidate_id, absence_date, days, kind, em_aberto, comment, created_at')
           .in('candidate_id', idsPonto)
           .order('absence_date', { ascending: false })
           .range(0, 9999),
@@ -183,8 +184,10 @@ export default async function RelatoriosPage() {
           .in('candidate_id', idsPonto)
           .order('certificate_date', { ascending: false })
           .range(0, 9999),
+        // Meses com faltas aprovadas em Folha → Faltas registradas: só essas contam.
+        service.from('folha_ciclos').select('competencia, aprovado_em').eq('tipo', 'faltas'),
       ])
-    : [{ data: [] as Record<string, unknown>[] }, { data: [] as Record<string, unknown>[] }]
+    : [{ data: [] as Record<string, unknown>[] }, { data: [] as Record<string, unknown>[] }, { data: [] as Record<string, unknown>[] }]
 
   const faltas: FaltaRegistro[] = (faltasData ?? []).map(f => ({
     id: f.id as string,
@@ -194,6 +197,7 @@ export default async function RelatoriosPage() {
     tipo: (f.kind as string) === 'afastamento' ? 'afastamento' : 'injustificada',
     em_aberto: f.em_aberto === true,
     observacao: ((f.comment as string) ?? '').trim(),
+    criado_em: (f.created_at as string) ?? null,
   }))
 
   const atestados: AtestadoRegistro[] = (atestadosData ?? []).map(a => ({
@@ -218,7 +222,7 @@ export default async function RelatoriosPage() {
       </div>
 
       {/* Relatórios de RH */}
-      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} desligados={desligados} faltas={faltas} atestados={atestados} />
+      <RelatoriosRh colaboradores={colaboradores} empresas={empresasOpcoes} ferias={ferias} advertencias={advertencias} folhasPonto={folhasPonto} desligados={desligados} faltas={faltas} atestados={atestados} aprovacoesFaltas={mapaDeAprovacoes(ciclosFaltas)} />
     </div>
   )
 }
