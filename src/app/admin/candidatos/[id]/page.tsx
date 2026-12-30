@@ -25,6 +25,7 @@ import { DadosBancariosTab, BankData } from './dados-bancarios-tab'
 import { ResumoColaborador } from './resumo-colaborador'
 import { countFichaPending, countCompanyPending } from '@/lib/doc-pendency'
 import { FeriasTab } from './ferias-tab'
+import { mapaDeAprovacoes } from '@/lib/faltas-aprovadas'
 import { AtestadosTab } from './atestados-tab'
 import { DadosContratoTab, ContractData } from './dados-contrato-tab'
 import { EmployeeFilesTab, EmployeeFile } from './employee-files-tab'
@@ -211,6 +212,7 @@ export default async function CandidatePage({
     { data: vacationsData },
     { data: certificatesData },
     { data: absencesData },
+    { data: ciclosFaltasData, error: erroCiclosFaltas },
     { data: empFilesData },
     { data: recordsData },
     { data: climateAssignData },
@@ -228,6 +230,8 @@ export default async function CandidatePage({
     service.from('vacations').select('*').eq('candidate_id', id).order('start_date', { ascending: false }),
     service.from('medical_certificates').select('*').eq('candidate_id', id).order('certificate_date', { ascending: false }),
     service.from('absences').select('*').eq('candidate_id', id).order('absence_date', { ascending: false }),
+    // Meses com faltas aprovadas em Folha → Faltas registradas: só essas contam nas férias.
+    service.from('folha_ciclos').select('competencia, aprovado_em').eq('tipo', 'faltas'),
     service.from('employee_files').select('*').eq('candidate_id', id).order('created_at', { ascending: false }),
     service.from('records').select('*').eq('candidate_id', id).order('record_date', { ascending: false }),
     service.from('climate_assignments').select('id, survey_id, created_at, whatsapp_sent_at, climate_surveys(title, token)').eq('candidate_id', id),
@@ -822,6 +826,8 @@ export default async function CandidatePage({
           contratoDesde={encerrados[encerrados.length - 1]?.transferida_em ?? null}
           initialVacations={vacationsData || []}
           initialAbsences={absencesData || []}
+          aprovacoesFaltas={mapaDeAprovacoes(ciclosFaltasData)}
+          aprovacoesIndisponiveis={!!erroCiclosFaltas}
         />
       )}
 

@@ -14,6 +14,7 @@ import {
   hoje, paraData, formatarData, somarDias, diasEntre,
 } from '@/lib/ferias'
 import { diaDaSemana } from '@/lib/feriados'
+import { contarFaltas, datasDaFalta, fimDaFalta, diaCurto, type AprovacoesFaltas } from '@/lib/faltas-aprovadas'
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -69,6 +70,8 @@ export interface FaltaRegistro {
   /** Afastamento sem data de retorno: conta do início até hoje. */
   em_aberto: boolean
   observacao: string
+  /** Quando foi lançada: decide se entrou na aprovação do mês. */
+  criado_em: string | null
 }
 
 /** Uma linha de `medical_certificates`: o atestado e o arquivo dele. */
@@ -95,6 +98,29 @@ function diasDaFalta(f: FaltaRegistro): number {
   if (!f.em_aberto) return f.dias
   if (!f.data) return 0
   return Math.max(1, diasEntre(paraData(f.data), hoje()) + 1)
+}
+
+/**
+ * Os dias do registro, não só o primeiro: "05/11 a 14/11/2026". O registro
+ * guarda o início e a quantidade, e mostrar só o início parecia a data em que
+ * a falta foi lançada.
+ */
+function periodoDaFalta(f: FaltaRegistro): string {
+  if (!f.data) return 'sem data'
+  if (f.em_aberto) return `desde ${formatarData(f.data)}`
+  if (f.dias <= 1) return formatarData(f.data)
+  return `${diaCurto(f.data)} a ${formatarData(fimDaFalta(f.data, f.dias))}`
+}
+
+/** Último dia em que a pessoa faltou, entre os registros dados. */
+function ultimaFalta(itens: FaltaRegistro[]): string | null {
+  let ultima: string | null = null
+  for (const f of itens) {
+    if (!f.data) continue
+    const fim = f.em_aberto ? f.data : fimDaFalta(f.data, f.dias)
+    if (!ultima || fim > ultima) ultima = fim
+  }
+  return ultima
 }
 
 const ROTULO_FALTA: Record<FaltaRegistro['tipo'], { texto: string; classe: string }> = {
@@ -188,7 +214,8 @@ const ROTULO_FERIAS: Record<StatusFerias, { texto: string; classe: string }> = {
 // ─── Componente ───────────────────────────────────────────────────────────────
 
 export function RelatoriosRh({
-  colaboradores, empresas, ferias, advertencias, folhasPonto, desligados, faltas, atestados,
+  colaboradores, empresas, ferias, advertencias, folhasPonto, desligados, faltas, atestados, aprovacoesFaltas,
+  aprovacoesIndisponiveis = false,
 }: {
   colaboradores: ColaboradorRelatorio[]
   empresas: EmpresaOpcao[]
@@ -198,6 +225,10 @@ export function RelatoriosRh({
   desligados: ColaboradorRelatorio[]
   faltas: FaltaRegistro[]
   atestados: AtestadoRegistro[]
+  /** Meses com faltas aprovadas em Folha → Faltas registradas ('AAAA-MM' → quando). */
+  aprovacoesFaltas: AprovacoesFaltas
+  /** A leitura das aprovações falhou: a aba avisa em vez de mostrar tudo como pendente calada. */
+  aprovacoesIndisponiveis?: boolean
 }) {
   const [aba, setAba] = useState<Aba>('salarios')
   const [empresaFiltro, setEmpresaFiltro] = useState('')
@@ -413,16 +444,47 @@ export function RelatoriosRh({
     faltasPorCand.set(f.candidate_id, arr)
   }
 
+  // Falta não justificada: só conta a aprovada em Folha → Faltas registradas,
+  // e cada dia uma vez (a mesma regra do quadro de férias; lá, quem foi
+  // readmitido só soma o contrato atual, aqui o relatório é por período).
+  // A conta é sobre TODAS as faltas da pessoa, antes do filtro de mês: senão
+  // a data repetida na virada do mês contaria uma vez em cada mês filtrado.
+  const injustificadasPorCand = new Map<string, FaltaRegistro[]>()
+  for (const f of faltas) {
+    if (f.tipo !== 'injustificada') continue
+    const arr = injustificadasPorCand.get(f.candidate_id) ?? []
+    arr.push(f)
+    injustificadasPorCand.set(f.candidate_id, arr)
+  }
+
   const faltasLinhas = baseComDesligados
     .map(c => {
       const itens = faltasPorCand.get(c.candidate_id) ?? []
-      return { ...c, itens, dias: itens.reduce((s, f) => s + diasDaFalta(f), 0) }
+      const situacao = contarFaltas(
+        (injustificadasPorCand.get(c.candidate_id) ?? [])
+          .map(f => ({ id: f.id, inicio: f.data, dias: f.dias, criadoEm: f.criado_em })),
+        aprovacoesFaltas).porRegistro
+      let dias = 0
+      let pendentes = 0
+      for (const f of itens) {
+        if (f.tipo === 'afastamento') { dias += diasDaFalta(f); continue }
+        const s = situacao.get(f.id)
+        if (s?.aprovada) dias += s.contados
+        else pendentes += s?.contados ?? 0
+      }
+      return { ...c, itens, situacao, dias, pendentes }
     })
     .filter(c => c.itens.length > 0)
-    .sort((a, b) => b.dias - a.dias || b.itens.length - a.itens.length || a.nome.localeCompare(b.nome, 'pt-BR'))
+    .sort((a, b) => b.dias - a.dias || b.pendentes - a.pendentes
+      || b.itens.length - a.itens.length || a.nome.localeCompare(b.nome, 'pt-BR'))
+
+  /** Quantos dias o registro soma no total: afastamento inteiro; falta só o que foi aprovado e não repete. */
+  const diasQueContam = (c: (typeof faltasLinhas)[number], f: FaltaRegistro) =>
+    f.tipo === 'afastamento' ? diasDaFalta(f) : (c.situacao.get(f.id)?.aprovada ? c.situacao.get(f.id)!.contados : 0)
 
   const totalFaltas = faltasLinhas.reduce((s, c) => s + c.itens.length, 0)
   const totalDiasFalta = faltasLinhas.reduce((s, c) => s + c.dias, 0)
+  const totalPendentesFalta = faltasLinhas.reduce((s, c) => s + c.pendentes, 0)
   const todasFaltasAbertas = faltasLinhas.length > 0 && faltasLinhas.every(c => abertosFaltas.has(c.candidate_id))
 
   // ── Atestados ──
@@ -493,14 +555,18 @@ export function RelatoriosRh({
       // Uma linha por registro: no Excel dá para somar por mês, tipo ou empresa.
       const linhas = faltasLinhas.flatMap(c => c.itens.map(f => [
         formatName(c.nome), c.empresa ?? '—', c.cargo ?? '—', c.desligado ? 'Desligado' : 'Ativo',
-        f.data ? formatarData(f.data) : '—', ROTULO_FALTA[f.tipo].texto, diasDaFalta(f),
+        periodoDaFalta(f), ROTULO_FALTA[f.tipo].texto, diasDaFalta(f),
+        diasQueContam(c, f),
+        f.tipo === 'afastamento' ? '—' : c.situacao.get(f.id)?.aprovada ? 'Aprovada' : 'Aguardando aprovação',
+        // Cada dia de falta, por extenso: é o que se confere contra o ponto.
+        f.tipo === 'injustificada' ? datasDaFalta(f.data, f.dias).map(d => formatarData(d)).join(', ') : '',
         f.em_aberto ? `Em aberto. ${f.observacao}`.trim() : f.observacao,
       ]))
       return baixarArquivo(
         await gerarXlsx([
-          ['Nome', 'Empresa', 'Cargo', 'Situação', 'Data', 'Tipo', 'Dias', 'Observação'],
+          ['Nome', 'Empresa', 'Cargo', 'Situação', 'Período', 'Tipo', 'Dias', 'Dias que contam', 'Aprovação', 'Dias da falta', 'Observação'],
           ...linhas,
-          ['TOTAL', '', '', '', '', '', totalDiasFalta, ''],
+          ['TOTAL', '', '', '', '', '', '', totalDiasFalta, '', '', ''],
         ], 'Faltas'),
         `relatorio-faltas${sufixo}.xlsx`,
       )
@@ -618,7 +684,7 @@ export function RelatoriosRh({
     advertencias: `${plural(advLinhas.length, 'com advertência', 'com advertência')} (${plural(totalAdvertencias, 'advertência', 'advertências')})`,
     ponto: `${plural(pontoLinhas.length, 'com folha de ponto', 'com folha de ponto')} (${plural(totalFolhasPonto, 'folha', 'folhas')})`
       + (pontoDesligados > 0 ? ` · ${plural(pontoDesligados, 'desligado', 'desligados')} incluído${pontoDesligados !== 1 ? 's' : ''}` : ''),
-    faltas: `${plural(faltasLinhas.length, 'com falta', 'com falta')} (${plural(totalFaltas, 'registro', 'registros')}, ${plural(totalDiasFalta, 'dia', 'dias')})`
+    faltas: `${plural(faltasLinhas.length, 'com falta', 'com falta')} (${plural(totalFaltas, 'registro', 'registros')}, ${plural(totalDiasFalta, 'dia', 'dias')}${totalPendentesFalta > 0 ? ` + ${totalPendentesFalta} a aprovar` : ''})`
       + incluiDesligados(faltasLinhas),
     atestados: `${plural(atestadosLinhas.length, 'com atestado', 'com atestado')} (${plural(totalAtestados, 'atestado', 'atestados')})`
       + incluiDesligados(atestadosLinhas),
@@ -729,6 +795,11 @@ export function RelatoriosRh({
         )}
         {aba === 'faltas' && (
           <>
+            {aprovacoesIndisponiveis && (
+              <p className="w-full text-[12px] text-red-700">
+                Não foi possível ler as aprovações de faltas: os dias abaixo podem aparecer como a aprovar. Recarregue a página.
+              </p>
+            )}
             <SeletorCompetencias opcoes={mesesComFalta} marcadas={mesesFaltas} aoMudar={setMesesFaltas}
               rotulos={ROTULOS_MESES} />
             <select value={tipoFalta} onChange={e => setTipoFalta(e.target.value as '' | FaltaRegistro['tipo'])}
@@ -1022,7 +1093,7 @@ export function RelatoriosRh({
                       <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.empresa ?? '—'}</td>
                       <td className="px-4 py-2.5 text-gray-600">{c.cargo ?? '—'}</td>
                       <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">
-                        {c.itens[0]?.data ? formatarData(c.itens[0].data) : '—'}
+                        {ultimaFalta(c.itens) ? formatarData(ultimaFalta(c.itens)!) : '—'}
                       </td>
                       <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.itens.length}</td>
                       <td className="px-4 py-2.5 whitespace-nowrap">
@@ -1030,6 +1101,12 @@ export function RelatoriosRh({
                           <CalendarX className="w-3 h-3" />
                           {c.dias}
                         </span>
+                        {c.pendentes > 0 && (
+                          <span className="ml-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full border bg-amber-50 text-amber-800 border-amber-200"
+                            title="Dias lançados que ainda não foram aprovados em Folha de pagamento → Faltas registradas">
+                            +{c.pendentes} a aprovar
+                          </span>
+                        )}
                       </td>
                     </tr>
                     {aberto && (
@@ -1038,8 +1115,8 @@ export function RelatoriosRh({
                           <ul className="space-y-2">
                             {c.itens.map(f => (
                               <li key={f.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 text-[13px]">
-                                <span className="font-semibold text-gray-900 whitespace-nowrap w-[92px] shrink-0">
-                                  {f.data ? formatarData(f.data) : 'sem data'}
+                                <span className="font-semibold text-gray-900 whitespace-nowrap w-[150px] shrink-0">
+                                  {periodoDaFalta(f)}
                                 </span>
                                 <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${ROTULO_FALTA[f.tipo].classe}`}>
                                   {ROTULO_FALTA[f.tipo].texto}
@@ -1047,9 +1124,27 @@ export function RelatoriosRh({
                                 <span className="text-gray-700 whitespace-nowrap">
                                   {plural(diasDaFalta(f), 'dia', 'dias')}{f.em_aberto ? ' até hoje (em aberto)' : ''}
                                 </span>
+                                {f.tipo === 'injustificada' && !c.situacao.get(f.id)?.aprovada && (c.situacao.get(f.id)?.contados ?? 0) > 0 && (
+                                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full border border-amber-300 text-amber-800 bg-white whitespace-nowrap"
+                                    title="Ainda não conta: aprove o mês em Folha de pagamento → Faltas registradas">
+                                    Aguardando aprovação
+                                  </span>
+                                )}
+                                {f.tipo === 'injustificada' && (c.situacao.get(f.id)?.contados ?? 0) < f.dias && (
+                                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full border border-gray-300 text-gray-600 bg-white whitespace-nowrap"
+                                    title="A mesma data já está em outro registro e conta uma vez só">
+                                    {plural(f.dias - (c.situacao.get(f.id)?.contados ?? 0), 'dia repetido', 'dias repetidos')}
+                                  </span>
+                                )}
                                 <span className="flex-1 min-w-[160px] text-gray-600 whitespace-pre-wrap">
                                   {f.observacao || <span className="text-gray-400">sem observação</span>}
                                 </span>
+                                {f.tipo === 'injustificada' && f.dias > 1 && f.data && (
+                                  <span className="basis-full text-[12px] text-gray-600 sm:pl-[162px]">
+                                    <span className="font-semibold text-gray-700">Dias de falta:</span>{' '}
+                                    {datasDaFalta(f.data, f.dias).map(diaCurto).join(', ')}
+                                  </span>
+                                )}
                               </li>
                             ))}
                           </ul>
@@ -1072,7 +1167,12 @@ export function RelatoriosRh({
                     {faltasLinhas.length} colaborador{faltasLinhas.length !== 1 ? 'es' : ''} com falta
                   </td>
                   <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">{totalFaltas}</td>
-                  <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">{plural(totalDiasFalta, 'dia', 'dias')}</td>
+                  <td className="px-4 py-2.5 font-bold text-gray-900 whitespace-nowrap">
+                    {plural(totalDiasFalta, 'dia', 'dias')}
+                    {totalPendentesFalta > 0 && (
+                      <span className="block text-[11px] font-semibold text-amber-700">+{totalPendentesFalta} a aprovar</span>
+                    )}
+                  </td>
                 </tr>
               </tfoot>
             )}

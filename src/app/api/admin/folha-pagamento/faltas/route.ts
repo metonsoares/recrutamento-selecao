@@ -60,6 +60,20 @@ export async function POST(req: NextRequest) {
         observacao: String(i.observacao ?? '').trim().slice(0, 500) || null,
       }))
 
+    // A aprovação decide o que conta nas férias (lib/faltas-aprovadas): vale a
+    // hora em que a tela LEU as faltas, não a do clique. Assim a falta lançada
+    // por outra pessoa enquanto a tela estava aberta não entra aprovada sem
+    // ter sido vista; ela fica aguardando a próxima aprovação.
+    const agora = Date.now()
+    const lido = Date.parse(String(body.lido_em ?? ''))
+    if (!Number.isNaN(lido) && lido < agora - 12 * 60 * 60 * 1000) {
+      return NextResponse.json(
+        { error: 'Esta tela está aberta há muito tempo. Recarregue a página e aprove de novo.' },
+        { status: 409 },
+      )
+    }
+    const aprovadoEm = new Date(Number.isNaN(lido) ? agora : Math.min(lido, agora)).toISOString()
+
     const supabase = await createSupabaseServiceClient()
     const auth = await createSupabaseServerClient()
     const { data: { user } } = await auth.auth.getUser()
@@ -76,7 +90,7 @@ export async function POST(req: NextRequest) {
         total_qtd: totalApp,
         total_qtd2: totalRhid,
         aprovado_por: user?.email ?? null,
-        aprovado_em: new Date().toISOString(),
+        aprovado_em: aprovadoEm,
         updated_at: new Date().toISOString(),
       }, { onConflict: 'tipo,competencia' })
       .select('id')
