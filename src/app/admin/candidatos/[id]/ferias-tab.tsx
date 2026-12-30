@@ -11,7 +11,7 @@ import { impedimentoParaIniciarFerias, proximoInicioValido } from '@/lib/feriado
 import { DATA_MINIMA, limiteDeDataFutura, formatDate, dataPura } from '@/lib/helpers'
 import { abrirArquivoAssinado } from '@/lib/abrir-arquivo'
 import { comAvisoDeFolhaFechada, perguntarFolhaFechada } from '@/lib/falta-mes-fechado'
-import { contarFaltas, type AprovacoesFaltas } from '@/lib/faltas-aprovadas'
+import { contarFaltas, datasDaFalta, fimDaFalta, diaCurto, type AprovacoesFaltas } from '@/lib/faltas-aprovadas'
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -678,7 +678,12 @@ export function FeriasTab({
               const repetidos = situacao ? Math.max(0, (a.days || 0) - situacao.contados) : 0
               return (
               <div key={a.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
-                <span className="text-gray-500 w-24 shrink-0">{formatDate(a.absence_date)}</span>
+                {/* Os dias da falta, não só o primeiro do registro. */}
+                <span className="text-gray-500 w-36 shrink-0 whitespace-nowrap">
+                  {!a.em_aberto && (a.days || 0) > 1
+                    ? `${diaCurto(a.absence_date)} a ${formatDate(fimDaFalta(a.absence_date, a.days))}`
+                    : formatDate(a.absence_date)}
+                </span>
                 <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0 ${a.kind === 'afastamento' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>
                   {a.kind === 'afastamento' ? 'Afastamento' : 'Falta injust.'}
                 </span>
@@ -701,6 +706,11 @@ export function FeriasTab({
                 )}
                 {a.comment && <span className="text-muted-foreground truncate flex-1 min-w-[8rem]">— {a.comment}</span>}
                 <button onClick={() => handleDeleteFalta(a.id)} className="ml-auto text-gray-300 hover:text-red-500 shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
+                {a.kind === 'injustificada' && (a.days || 0) > 1 && (
+                  <span className="basis-full text-[12px] text-muted-foreground sm:pl-[152px]">
+                    Dias de falta: {datasDaFalta(a.absence_date, a.days).map(diaCurto).join(', ')}
+                  </span>
+                )}
               </div>
               )
             })}

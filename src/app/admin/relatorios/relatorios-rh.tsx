@@ -14,7 +14,7 @@ import {
   hoje, paraData, formatarData, somarDias, diasEntre,
 } from '@/lib/ferias'
 import { diaDaSemana } from '@/lib/feriados'
-import { contarFaltas, type AprovacoesFaltas } from '@/lib/faltas-aprovadas'
+import { contarFaltas, datasDaFalta, fimDaFalta, diaCurto, type AprovacoesFaltas } from '@/lib/faltas-aprovadas'
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -98,6 +98,29 @@ function diasDaFalta(f: FaltaRegistro): number {
   if (!f.em_aberto) return f.dias
   if (!f.data) return 0
   return Math.max(1, diasEntre(paraData(f.data), hoje()) + 1)
+}
+
+/**
+ * Os dias do registro, não só o primeiro: "05/11 a 14/11/2026". O registro
+ * guarda o início e a quantidade, e mostrar só o início parecia a data em que
+ * a falta foi lançada.
+ */
+function periodoDaFalta(f: FaltaRegistro): string {
+  if (!f.data) return 'sem data'
+  if (f.em_aberto) return `desde ${formatarData(f.data)}`
+  if (f.dias <= 1) return formatarData(f.data)
+  return `${diaCurto(f.data)} a ${formatarData(fimDaFalta(f.data, f.dias))}`
+}
+
+/** Último dia em que a pessoa faltou, entre os registros dados. */
+function ultimaFalta(itens: FaltaRegistro[]): string | null {
+  let ultima: string | null = null
+  for (const f of itens) {
+    if (!f.data) continue
+    const fim = f.em_aberto ? f.data : fimDaFalta(f.data, f.dias)
+    if (!ultima || fim > ultima) ultima = fim
+  }
+  return ultima
 }
 
 const ROTULO_FALTA: Record<FaltaRegistro['tipo'], { texto: string; classe: string }> = {
@@ -532,16 +555,18 @@ export function RelatoriosRh({
       // Uma linha por registro: no Excel dá para somar por mês, tipo ou empresa.
       const linhas = faltasLinhas.flatMap(c => c.itens.map(f => [
         formatName(c.nome), c.empresa ?? '—', c.cargo ?? '—', c.desligado ? 'Desligado' : 'Ativo',
-        f.data ? formatarData(f.data) : '—', ROTULO_FALTA[f.tipo].texto, diasDaFalta(f),
+        periodoDaFalta(f), ROTULO_FALTA[f.tipo].texto, diasDaFalta(f),
         diasQueContam(c, f),
         f.tipo === 'afastamento' ? '—' : c.situacao.get(f.id)?.aprovada ? 'Aprovada' : 'Aguardando aprovação',
+        // Cada dia de falta, por extenso: é o que se confere contra o ponto.
+        f.tipo === 'injustificada' ? datasDaFalta(f.data, f.dias).map(d => formatarData(d)).join(', ') : '',
         f.em_aberto ? `Em aberto. ${f.observacao}`.trim() : f.observacao,
       ]))
       return baixarArquivo(
         await gerarXlsx([
-          ['Nome', 'Empresa', 'Cargo', 'Situação', 'Data', 'Tipo', 'Dias', 'Dias que contam', 'Aprovação', 'Observação'],
+          ['Nome', 'Empresa', 'Cargo', 'Situação', 'Período', 'Tipo', 'Dias', 'Dias que contam', 'Aprovação', 'Dias da falta', 'Observação'],
           ...linhas,
-          ['TOTAL', '', '', '', '', '', '', totalDiasFalta, '', ''],
+          ['TOTAL', '', '', '', '', '', '', totalDiasFalta, '', '', ''],
         ], 'Faltas'),
         `relatorio-faltas${sufixo}.xlsx`,
       )
@@ -1068,7 +1093,7 @@ export function RelatoriosRh({
                       <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.empresa ?? '—'}</td>
                       <td className="px-4 py-2.5 text-gray-600">{c.cargo ?? '—'}</td>
                       <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">
-                        {c.itens[0]?.data ? formatarData(c.itens[0].data) : '—'}
+                        {ultimaFalta(c.itens) ? formatarData(ultimaFalta(c.itens)!) : '—'}
                       </td>
                       <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{c.itens.length}</td>
                       <td className="px-4 py-2.5 whitespace-nowrap">
@@ -1090,8 +1115,8 @@ export function RelatoriosRh({
                           <ul className="space-y-2">
                             {c.itens.map(f => (
                               <li key={f.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 text-[13px]">
-                                <span className="font-semibold text-gray-900 whitespace-nowrap w-[92px] shrink-0">
-                                  {f.data ? formatarData(f.data) : 'sem data'}
+                                <span className="font-semibold text-gray-900 whitespace-nowrap w-[150px] shrink-0">
+                                  {periodoDaFalta(f)}
                                 </span>
                                 <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${ROTULO_FALTA[f.tipo].classe}`}>
                                   {ROTULO_FALTA[f.tipo].texto}
@@ -1114,6 +1139,12 @@ export function RelatoriosRh({
                                 <span className="flex-1 min-w-[160px] text-gray-600 whitespace-pre-wrap">
                                   {f.observacao || <span className="text-gray-400">sem observação</span>}
                                 </span>
+                                {f.tipo === 'injustificada' && f.dias > 1 && f.data && (
+                                  <span className="basis-full text-[12px] text-gray-600 sm:pl-[162px]">
+                                    <span className="font-semibold text-gray-700">Dias de falta:</span>{' '}
+                                    {datasDaFalta(f.data, f.dias).map(diaCurto).join(', ')}
+                                  </span>
+                                )}
                               </li>
                             ))}
                           </ul>

@@ -55,11 +55,28 @@ export function faltaAprovada(f: FaltaParaContar, aprovacoes: AprovacoesFaltas):
   return Number.isNaN(lancada) || Number.isNaN(aprovada) ? true : lancada <= aprovada
 }
 
-/** Cada dia coberto pela falta. */
+/**
+ * Cada dia coberto pela falta ('AAAA-MM-DD'). O registro guarda só o primeiro
+ * dia e a quantidade; quem lê a lista precisa ver os dias, não o início.
+ */
+export function datasDaFalta(inicio: string | null, dias: number): string[] {
+  if (!inicio || !/^\d{4}-\d{2}-\d{2}$/.test(inicio)) return []
+  const total = Math.min(366, Math.max(1, Math.trunc(Number(dias)) || 1))
+  return Array.from({ length: total }, (_, i) => somarDias(inicio, i))
+}
+
+/** Último dia do registro (o próprio início quando é de 1 dia). */
+export function fimDaFalta(inicio: string, dias: number): string {
+  return somarDias(inicio, Math.max(1, Math.trunc(Number(dias)) || 1) - 1)
+}
+
+/** '2026-11-05' → '05/11'. */
+export function diaCurto(iso: string): string {
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}`
+}
+
 function diasDaFalta(f: FaltaParaContar): string[] {
-  if (!f.inicio || !/^\d{4}-\d{2}-\d{2}$/.test(f.inicio)) return []
-  const total = Math.min(366, Math.max(1, Math.trunc(Number(f.dias)) || 1))
-  return Array.from({ length: total }, (_, i) => somarDias(f.inicio as string, i))
+  return datasDaFalta(f.inicio, f.dias)
 }
 
 export interface SituacaoDaFalta {

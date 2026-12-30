@@ -5,7 +5,7 @@ import { fichaDaCompetencia, foraDaCompetencia, vinculoDaCompetencia } from '@/l
 import { somarDias } from '@/lib/aviso-previo'
 import { contratosEncerrados } from '@/lib/contrato-anterior'
 import { diaDoDesligamento } from '@/lib/desligamento'
-import { contarFaltas } from '@/lib/faltas-aprovadas'
+import { contarFaltas, datasDaFalta } from '@/lib/faltas-aprovadas'
 import { FaltasClient, LinhaFalta, EmpresaOpcao } from './faltas-client'
 
 export const dynamic = 'force-dynamic'
@@ -116,7 +116,10 @@ export default async function FaltasPage({
     const atual = porCandidato.get(id) ?? { dias: 0, registros: 0, datas: [], kinds: new Set<string>() }
     atual.dias += Number(f.days) || 1
     atual.registros += 1
-    atual.datas.push(f.absence_date as string)
+    // Cada dia da falta, não só o primeiro do registro (afastamento mostra o início).
+    atual.datas.push(...((f.kind as string) === 'afastamento'
+      ? [f.absence_date as string]
+      : datasDaFalta(f.absence_date as string, Number(f.days) || 1)))
     atual.kinds.add((f.kind as string) || 'injustificada')
     porCandidato.set(id, atual)
   }
@@ -162,7 +165,7 @@ export default async function FaltasPage({
         desligado: a.status === 'desligado',
         dias: reg?.dias ?? 0,
         registros: reg?.registros ?? 0,
-        datas: reg?.datas ?? [],
+        datas: reg ? Array.from(new Set(reg.datas)).sort() : [],
         tipos: reg ? Array.from(reg.kinds) : [],
         datasInjustificadas: Array.from(injustificadas.get(id) ?? []).sort(),
         datasCobertas: Array.from(new Set([...(cobertos.get(id) ?? []), ...posSaida])).sort(),
